@@ -19,12 +19,15 @@ var SK_KINDS = {
     head: ['ID', '日付', '会社', '聞かれたこと', '答えたこと', '反省・次に直すこと'], dateCol: 'B'},
   cases: {sheet: 'ケース', cols: ['id', 'type', 'q', 'a', 'feedback'], head: ['ID', '種類', '問題', '自分の答え', 'AIの採点']},
   drill: {sheet: 'Webテスト記録', cols: ['id', 'date', 'type', 'correct', 'total', 'seconds'],
-    head: ['ID', '日付', '種類', '正解', '問題数', 'かかった秒'], dateCol: 'B'}
+    head: ['ID', '日付', '種類', '正解', '問題数', 'かかった秒'], dateCol: 'B'},
+  // Claude が Web で調べて書く（画面からは読むだけ）。会社は締切シートの「会社」と同じ書き方。
+  notes: {sheet: '企業ノート', cols: ['id', 'company', 'updated', 'business', 'culture', 'selection', 'questions', 'fit', 'sources'],
+    head: ['ID', '会社', '調べた日', '何をしている会社か', '社風・働き方', '選考の流れ', 'よく聞かれる質問', '自分とのつながり', '出典（1行に1つ）'], dateCol: 'C'}
 };
 // 画面から書きかえてよい列。
 var SK_EDITABLE = {
   deadlines: ['status'], todos: ['done'], self: ['a'], es: ['company', 'question', 'limit', 'text', 'status'],
-  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect'], cases: ['a'], drill: []
+  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect'], cases: ['a'], drill: [], notes: []
 };
 var SK_ADDABLE = {deadlines: 1, todos: 1, iv: 1, es: 1, logs: 1, drill: 1};
 // AI にたのめる種類と、その本文の列。
@@ -65,6 +68,8 @@ function skNorm(kind, o, rowNo) {
     if (SK_ES_STATUSES.indexOf(out.status) < 0) out.status = '下書き';
   } else if (kind === 'logs') {
     out.date = skDate(o.date);
+  } else if (kind === 'notes') {
+    out.updated = skDate(o.updated);
   } else if (kind === 'drill') {
     out.date = skDate(o.date);
     ['correct', 'total', 'seconds'].forEach(function (c) { out[c] = /^\d+$/.test(out[c]) ? Number(out[c]) : 0; });
@@ -155,7 +160,7 @@ function skUpgradeOp(op) {
 // 戻り値は変わったかどうか。data はその場で書き換える。
 function skApply(data, op) {
   op = skUpgradeOp(op);
-  if (!op || !SK_KINDS[op.kind] || op.kind === 'preds') return false;
+  if (!op || !SK_KINDS[op.kind] || op.kind === 'preds' || op.kind === 'notes') return false;
   var list = data[op.kind] || (data[op.kind] = []);
   if (op.type === 'set') {
     var i = skFind(list, op.id);
@@ -185,6 +190,26 @@ function skApply(data, op) {
     list.splice(j, 1); return true;
   }
   return false;
+}
+
+// 会社名の企業ノート。無ければ null。
+function skNoteOf(data, company) {
+  var c = skStr(company), list = data.notes || [];
+  for (var i = 0; i < list.length; i++) if (list[i].company === c) return list[i];
+  return null;
+}
+
+// 企業ノートを、まだ終わっていない締切の近い順に並べる。締切の無い会社は後ろに名前順。
+function skNotesOrder(data) {
+  var next = {};
+  (data.deadlines || []).forEach(function (d) {
+    if (d.status || !d.date) return;
+    if (!next[d.company] || d.date < next[d.company]) next[d.company] = d.date;
+  });
+  return (data.notes || []).slice().sort(function (a, b) {
+    var x = next[a.company] || '9999', y = next[b.company] || '9999';
+    return x < y ? -1 : x > y ? 1 : a.company < b.company ? -1 : a.company > b.company ? 1 : 0;
+  }).map(function (n) { return {note: n, next: next[n.company] || ''}; });
 }
 
 // ---------- AI（添削・面接の練習） ----------
@@ -403,12 +428,13 @@ var SK_SEED = {
     ['ケース', '地方の農家の収入を上げるには、どうしますか'],
     ['ケース', 'コンビニのフードロスを半分にするには、どうしますか']
   ].map(function (r, i) { return {id: 'c' + ('0' + (i + 1)).slice(-2), type: r[0], q: r[1], a: '', feedback: ''}; }),
-  drill: []
+  drill: [],
+  notes: []
 };
 
 if (typeof module !== 'undefined') {
   module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_SEED: SK_SEED,
     skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
     skMail: skMail, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
-    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT};
+    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder};
 }

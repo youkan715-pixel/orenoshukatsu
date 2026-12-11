@@ -3,7 +3,7 @@
 var store = createStore({
   storage: window.localStorage, fetch: window.fetch.bind(window), now: Date.now, random: Math.random, apply: skApply
 });
-var ui = {tab: 'dead', filter: 'open', ivTab: 'practice', infoTab: 'pred', pracTab: 'web', drill: null, drillDone: null, caseId: null, voice: {qid: null, text: '', rec: null, on: false, secs: 0}, settings: false, busy: false, msg: '',
+var ui = {tab: 'dead', filter: 'open', ivTab: 'practice', infoTab: 'note', pracTab: 'web', drill: null, drillDone: null, caseId: null, voice: {qid: null, text: '', rec: null, on: false, secs: 0}, settings: false, busy: false, msg: '',
           armed: null, open: {}, thinking: {}, aiErr: {}};
 var TABS = ['dead', 'todo', 'self', 'es', 'iv', 'prac', 'info'];
 var AI_ERRORS = {nokey: 'AI のキーがまだ入っていません（Apps Script の ANTHROPIC_API_KEY）', offline: '電波がつながっていません',
@@ -108,7 +108,7 @@ function aiBlock(kind, item, label, spoken) {
 // ---------- 締切 ----------
 
 function deadlineCard(d, today) {
-  var n = skDays(today, d.date);
+  var n = skDays(today, d.date), note = skNoteOf(store.data() || {}, d.company);
   var seg = h('div', {class: 'seg', role: 'group', 'aria-label': '状態'}, [['', 'まだ'], ['応募済', '応募済'], ['見送り', '見送り']].map(function (s) {
     return h('button', {type: 'button', 'aria-pressed': String(d.status === s[0]), onclick: function () { change({type: 'set', kind: 'deadlines', id: d.id, fields: {status: s[0]}}); }}, s[1]);
   }));
@@ -122,6 +122,7 @@ function deadlineCard(d, today) {
     h('div', {class: 'what'}, d.what),
     d.memo ? h('div', {class: 'memo'}, d.memo) : h('div'),
     more ? h('div', {class: 'full'}, more) : null,
+    note ? h('div', {class: 'full'}, h('button', {class: 'chip', type: 'button', onclick: function () { openNote(note.id); }}, '企業ノートを見る')) : null,
     h('div', {class: 'actions'}, [seg, delButton('deadlines', d.id)])
   ]);
 }
@@ -508,9 +509,36 @@ function renderCases(data, root) {
 
 // ---------- 情報（予測・道のり・業界） ----------
 
+// 締切のカードから、その会社の企業ノートを開く。
+function openNote(id) {
+  ui.tab = 'info'; ui.infoTab = 'note'; ui.open['note:' + id] = true;
+  history.replaceState(null, '', '#info');
+  render(true);
+  var el = document.getElementById('note-' + id);
+  if (el) el.scrollIntoView({block: 'start'});
+}
+
+function noteBody(n) {
+  var part = function (title, text) { return text ? h('div', {class: 'para'}, [h('b', {}, title), h('p', {}, text)]) : null; };
+  var links = n.sources.split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
+  return [part('何をしている会社か', n.business), part('社風・働き方', n.culture), part('選考の流れ', n.selection),
+    part('よく聞かれる質問', n.questions), part('自分とのつながり', n.fit),
+    links.length ? h('div', {class: 'para'}, [h('b', {}, '出典'), h('ul', {class: 'src'}, links.map(function (u) {
+      return h('li', {}, /^https?:\/\//.test(u) ? h('a', {href: u, target: '_blank', rel: 'noopener'}, u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)) : u);
+    }))]) : null,
+    n.updated ? h('p', {class: 'note'}, n.updated + ' に調べた内容です。選考の細かい点は各社の採用ページで確かめてください。') : null];
+}
+
 function renderInfo(data, root) {
-  root.appendChild(chips('情報', ui.infoTab, [['pred', '予測'], ['road', '道のり'], ['ind', '業界']], function (k) { ui.infoTab = k; render(true); }));
-  if (ui.infoTab === 'pred') {
+  root.appendChild(chips('情報', ui.infoTab, [['note', '企業ノート'], ['pred', '予測'], ['road', '道のり'], ['ind', '業界']], function (k) { ui.infoTab = k; render(true); }));
+  if (ui.infoTab === 'note') {
+    var notes = skNotesOrder(data);
+    root.appendChild(h('p', {class: 'note'}, notes.length ? '締切の近い会社から並べています。新しい会社は、毎週日曜の締切集めのついでに Claude が調べて足します。' : 'まだノートがありません。Claude が調べて書き込むと、ここに出ます。'));
+    root.appendChild(h('div', {class: 'list'}, notes.map(function (x) {
+      var n = x.note;
+      return h('div', {id: 'note-' + n.id}, fold('note:' + n.id, [h('b', {}, n.company), x.next ? h('span', {class: 'tag'}, '締切 ' + md(x.next)) : null], noteBody(n), 'fold group'));
+    })));
+  } else if (ui.infoTab === 'pred') {
     root.appendChild(h('p', {class: 'note'}, '28卒の実績を1年ずらした予測です。応募前に各社の採用ページで確かめてください。'));
     root.appendChild(h('ul', {class: 'list'}, (data.preds || []).map(function (p) {
       return h('li', {class: 'pred'}, [h('span', {class: 'when'}, p.when), h('b', {}, p.company), h('span', {}, p.what)]);
