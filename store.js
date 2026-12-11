@@ -73,12 +73,12 @@ function createStore(env) {
   }
 
   // AI に添削・感想をたのむ。先に送信待ちを送ってから（最新の本文で見てもらうため）。答えは手元にも保存する。
-  async function ai(kind, id) {
+  async function ai(kind, id, spoken) {
     if (!config()) return {error: 'config'};
     var f = await flush();
     if (f.error) return {error: f.error};
     var r;
-    try { r = await call({action: 'ai', kind: kind, id: id}); } catch (e) { return {error: 'offline'}; }
+    try { r = await call({action: 'ai', kind: kind, id: id, spoken: spoken || 0}); } catch (e) { return {error: 'offline'}; }
     if (!r || !r.ok) return {error: (r && r.error) || 'offline'};
     var d = data();
     if (d && d[kind]) d[kind].forEach(function (x) { if (x.id === id) x.feedback = r.feedback; });

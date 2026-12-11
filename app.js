@@ -3,9 +3,9 @@
 var store = createStore({
   storage: window.localStorage, fetch: window.fetch.bind(window), now: Date.now, random: Math.random, apply: skApply
 });
-var ui = {tab: 'dead', filter: 'open', ivTab: 'practice', infoTab: 'pred', settings: false, busy: false, msg: '',
+var ui = {tab: 'dead', filter: 'open', ivTab: 'practice', infoTab: 'pred', pracTab: 'web', drill: null, drillDone: null, caseId: null, voice: {qid: null, text: '', rec: null, on: false, secs: 0}, settings: false, busy: false, msg: '',
           armed: null, open: {}, thinking: {}, aiErr: {}};
-var TABS = ['dead', 'todo', 'self', 'es', 'iv', 'info'];
+var TABS = ['dead', 'todo', 'self', 'es', 'iv', 'prac', 'info'];
 var AI_ERRORS = {nokey: 'AI のキーがまだ入っていません（Apps Script の ANTHROPIC_API_KEY）', offline: '電波がつながっていません',
                  empty: '先に本文を書いてください', key: '合言葉が違います', ai: 'AI が答えられませんでした。少しおいてもう一度'};
 
@@ -88,13 +88,13 @@ function chips(group, value, options, onpick) {
 }
 
 // AI ボタンと答え。kind は es か iv。
-function aiBlock(kind, item, label) {
+function aiBlock(kind, item, label, spoken) {
   var key = kind + ':' + item.id, busy = !!ui.thinking[key];
   var btn = h('button', {class: 'ai-btn', type: 'button', disabled: busy, onclick: async function () {
     // 書きかけの文字を先に保存する。
     var a = document.activeElement; if (a && a.blur) a.blur();
     ui.thinking[key] = true; ui.aiErr[key] = ''; render(true);
-    var r = await store.ai(kind, item.id);
+    var r = await store.ai(kind, item.id, spoken ? spoken() : 0);
     ui.thinking[key] = false;
     if (r.error) ui.aiErr[key] = AI_ERRORS[r.error] || AI_ERRORS.ai; else ui.open['fb:' + key] = true;
     render(true);
@@ -272,8 +272,9 @@ function renderEs(data, root) {
 // ---------- 面接 ----------
 
 function renderIv(data, root) {
-  root.appendChild(chips('面接', ui.ivTab, [['practice', '練習 ' + (data.iv || []).length], ['logs', '本番の記録 ' + (data.logs || []).length]],
+  root.appendChild(chips('面接', ui.ivTab, [['practice', '書いて練習 ' + (data.iv || []).length], ['voice', '声で模擬面接'], ['logs', '本番の記録 ' + (data.logs || []).length]],
     function (k) { ui.ivTab = k; render(true); }));
+  if (ui.ivTab === 'voice') { renderVoice(data, root); return; }
   if (ui.ivTab === 'practice') {
     root.appendChild(h('p', {class: 'note'}, 'よく聞かれる質問に、話すつもりで答えを書きます。「面接官に聞く」で AI が面接官として感想と深掘りの質問を返します。'));
     root.appendChild(h('ul', {class: 'list'}, (data.iv || []).map(function (q) {
@@ -316,6 +317,193 @@ function renderIv(data, root) {
     h('button', {class: 'primary', type: 'submit'}, '記録を足す')
   ]);
   root.appendChild(fold('add-log', '＋ 面接の記録を足す', [form2], 'add'));
+}
+
+
+// ---------- 声で模擬面接 ----------
+// 端末の音声入力（Web Speech API）で文字にし、面接練習の答えとして保存して AI に評価してもらう。
+
+var Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+var VOICE_LIMIT = 60;
+
+function voiceStop() {
+  var v = ui.voice;
+  v.on = false;
+  if (v.timer) { clearInterval(v.timer); v.timer = null; }
+  if (v.rec) { try { v.rec.stop(); } catch (e) {} }
+}
+
+function voiceStart(q) {
+  var v = ui.voice;
+  v.text = ''; v.secs = 0; v.on = true; v.interim = '';
+  var rec = new Speech();
+  rec.lang = /^[A-Za-z]/.test(q.q) ? 'en-US' : 'ja-JP';
+  rec.continuous = true; rec.interimResults = true;
+  rec.onresult = function (e) {
+    var interim = '';
+    for (var i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) v.text += e.results[i][0].transcript + (rec.lang === 'ja-JP' ? '' : ' ');
+      else interim += e.results[i][0].transcript;
+    }
+    v.interim = interim;
+    var el = document.getElementById('voice-live');
+    if (el) el.textContent = v.text + interim;
+  };
+  // 黙ると止まる端末があるので、時間内ならつなぎ直す。
+  rec.onend = function () { if (v.on) { try { rec.start(); } catch (e) {} } };
+  rec.onerror = function (e) {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { v.err = 'マイクが使えません。ブラウザの設定でマイクを許可してください'; voiceStop(); render(true); }
+  };
+  v.rec = rec;
+  try { rec.start(); } catch (e) { v.err = '音声入力を始められませんでした'; v.on = false; render(true); return; }
+  v.timer = setInterval(function () {
+    v.secs++;
+    var t = document.getElementById('voice-time');
+    if (t) t.textContent = v.secs + ' / ' + VOICE_LIMIT + '秒';
+    var bar = document.getElementById('voice-bar');
+    if (bar) bar.style.width = Math.min(100, v.secs / VOICE_LIMIT * 100) + '%';
+    if (v.secs >= VOICE_LIMIT) { voiceStop(); render(true); }
+  }, 1000);
+  render(true);
+}
+
+function renderVoice(data, root) {
+  var v = ui.voice, list = data.iv || [];
+  if (!list.length) { root.appendChild(h('p', {class: 'note'}, '質問がありません。「書いて練習」から足してください。')); return; }
+  if (!v.qid || skFind(list, v.qid) < 0) v.qid = list[0].id;
+  var q = list[skFind(list, v.qid)];
+  root.appendChild(h('p', {class: 'note'}, '質問を選んで「話しはじめる」を押し、1分で答えます。話した言葉が文字になり、面接官役の AI が評価します。英語の質問は英語で聞き取ります。'));
+  var sel = h('select', {id: 'voice-q', 'aria-label': '質問', disabled: v.on, onchange: function (e) { v.qid = e.target.value; v.text = ''; render(true); }},
+    list.map(function (x) { var o = h('option', {value: x.id}, x.q); if (x.id === v.qid) o.selected = true; return o; }));
+  root.appendChild(h('div', {class: 'voice-pick'}, [sel, h('button', {class: 'chip', type: 'button', disabled: v.on, onclick: function () {
+    v.qid = list[Math.floor(Math.random() * list.length)].id; v.text = ''; render(true);
+  }}, 'おまかせ')]));
+  root.appendChild(h('section', {class: 'voice-card'}, [h('span', {class: 'voice-label'}, '面接官'), h('p', {class: 'voice-q'}, q.q)]));
+
+  if (!Speech) {
+    root.appendChild(h('p', {class: 'err'}, 'この端末のブラウザは音声入力に対応していません。キーボードのマイクボタンで話して入力してください。'));
+  } else if (v.on) {
+    root.appendChild(h('div', {class: 'progress'}, [h('b', {id: 'voice-time'}, v.secs + ' / ' + VOICE_LIMIT + '秒'),
+      h('div', {class: 'bar'}, h('span', {id: 'voice-bar', style: 'width:' + (v.secs / VOICE_LIMIT * 100) + '%'})),
+      h('p', {class: 'voice-live', id: 'voice-live', 'aria-live': 'polite'}, v.text + (v.interim || '') || '（聞き取っています…）')]));
+    root.appendChild(h('button', {class: 'primary rec on', type: 'button', onclick: function () { voiceStop(); render(true); }}, '■ 話し終わった'));
+    return;
+  } else {
+    root.appendChild(h('button', {class: 'primary rec', type: 'button', onclick: function () { v.err = ''; voiceStart(q); }}, '● 話しはじめる'));
+  }
+  if (v.err) root.appendChild(h('p', {class: 'err'}, v.err));
+  if (v.text) {
+    var box = area('voice-text', v.text, 6, function (val) { v.text = val; });
+    root.appendChild(h('div', {class: 'f'}, [h('label', {for: 'voice-text'}, '聞き取った答え（直してから送れます。' + v.secs + '秒話しました）'), box,
+      h('button', {class: 'ai-btn', type: 'button', disabled: !!ui.thinking['iv:' + q.id], onclick: async function () {
+        var a = document.activeElement; if (a && a.blur) a.blur();
+        change({type: 'set', kind: 'iv', id: q.id, fields: {a: v.text}});
+        ui.thinking['iv:' + q.id] = true; ui.aiErr['iv:' + q.id] = ''; render(true);
+        var r = await store.ai('iv', q.id, v.secs || 1);
+        ui.thinking['iv:' + q.id] = false;
+        if (r.error) ui.aiErr['iv:' + q.id] = AI_ERRORS[r.error] || AI_ERRORS.ai; else { ui.open['fb:iv:' + q.id] = true; v.text = ''; }
+        render(true);
+      }}, ui.thinking['iv:' + q.id] ? '面接官が考えています…' : '面接官に評価してもらう（前の答えは上書き）')]));
+  }
+  if (ui.aiErr['iv:' + q.id]) root.appendChild(h('p', {class: 'err'}, ui.aiErr['iv:' + q.id]));
+  if (q.feedback) root.appendChild(fold('fb:iv:' + q.id, '面接官の評価を見る', [h('div', {class: 'feedback'}, q.feedback)], 'fold fb'));
+}
+
+// ---------- 練習（Webテスト・ケース） ----------
+
+function renderPrac(data, root) {
+  root.appendChild(chips('練習', ui.pracTab, [['web', 'Webテスト'], ['case', 'ケース・フェルミ']], function (k) { ui.pracTab = k; render(true); }));
+  if (ui.pracTab === 'web') renderWeb(data, root); else renderCases(data, root);
+}
+
+function drillStart(type) {
+  var qs = drillSet(type, 10), limit = DRILL_TIME[type] * qs.length;
+  ui.drill = {type: type, qs: qs, i: 0, picks: [], start: Date.now(), limit: limit};
+  ui.drillDone = null;
+  ui.drill.timer = setInterval(function () {
+    var d = ui.drill; if (!d) return;
+    var left = d.limit - Math.floor((Date.now() - d.start) / 1000);
+    var t = document.getElementById('drill-time');
+    if (t) t.textContent = '残り ' + Math.floor(Math.max(0, left) / 60) + '分' + ('0' + Math.max(0, left) % 60).slice(-2) + '秒';
+    var bar = document.getElementById('drill-bar');
+    if (bar) bar.style.width = Math.max(0, left / d.limit * 100) + '%';
+    if (left <= 0) drillFinish();
+  }, 500);
+  render(true); window.scrollTo(0, 0);
+}
+
+function drillFinish() {
+  var d = ui.drill; if (!d) return;
+  clearInterval(d.timer);
+  var correct = d.picks.filter(function (p, i) { return p === d.qs[i].answer; }).length;
+  var secs = Math.min(d.limit, Math.round((Date.now() - d.start) / 1000));
+  ui.drillDone = {type: d.type, qs: d.qs, picks: d.picks, correct: correct, secs: secs};
+  ui.drill = null;
+  change({type: 'add', kind: 'drill', item: {id: store.newId('w'), date: todayYmd(), type: d.type === 'calc' ? '計数' : '言語', correct: correct, total: d.qs.length, seconds: secs}});
+  render(true); window.scrollTo(0, 0);
+}
+
+function renderWeb(data, root) {
+  var d = ui.drill;
+  if (d) {
+    var q = d.qs[d.i], left = d.limit - Math.floor((Date.now() - d.start) / 1000);
+    root.appendChild(h('div', {class: 'progress'}, [h('div', {class: 'row2'}, [h('b', {}, (d.i + 1) + ' / ' + d.qs.length + ' 問'),
+      h('span', {class: 'mono', id: 'drill-time'}, '残り ' + Math.floor(Math.max(0, left) / 60) + '分' + ('0' + Math.max(0, left) % 60).slice(-2) + '秒')]),
+      h('div', {class: 'bar'}, h('span', {id: 'drill-bar', style: 'width:' + Math.max(0, left / d.limit * 100) + '%'}))]));
+    if (q.passage) root.appendChild(h('section', {class: 'passage'}, q.passage));
+    root.appendChild(h('p', {class: 'drill-q'}, q.q));
+    root.appendChild(h('div', {class: 'answers'}, q.choices.map(function (c) {
+      return h('button', {class: 'answer', type: 'button', onclick: function () {
+        d.picks[d.i] = c;
+        if (d.i + 1 >= d.qs.length) drillFinish(); else { d.i++; render(true); }
+      }}, c);
+    })));
+    root.appendChild(h('button', {class: 'chip', type: 'button', onclick: function () { drillFinish(); }}, 'ここで終わる'));
+    return;
+  }
+  if (ui.drillDone) {
+    var r = ui.drillDone;
+    root.appendChild(h('section', {class: 'progress'}, [h('b', {}, (r.type === 'calc' ? '計数' : '言語') + '：' + r.correct + ' / ' + r.qs.length + ' 問正解（' + r.secs + '秒）'),
+      h('p', {class: 'note'}, r.correct >= 8 ? '外資・商社のボーダー（8割前後）に届いています。' : 'ボーダーの目安は8割前後。まちがえた問題の説明を読んでから、もう1セット。')]));
+    root.appendChild(h('ul', {class: 'list'}, r.qs.map(function (q, i) {
+      var ok = r.picks[i] === q.answer;
+      return h('li', {class: 'review' + (ok ? ' ok' : ' ng')}, [h('b', {}, (ok ? '○ ' : '× ') + (i + 1) + '. '), q.passage ? h('span', {class: 'note'}, q.passage + ' ') : null, q.q,
+        h('div', {class: 'memo'}, ok ? '' : 'あなた：' + (r.picks[i] || '（時間切れ）') + '　正解：' + q.answer), h('div', {class: 'memo'}, q.explain)]);
+    })));
+  }
+  root.appendChild(h('div', {class: 'start'}, [
+    h('button', {class: 'primary', type: 'button', onclick: function () { drillStart('calc'); }}, '計数 10問（' + DRILL_TIME.calc * 10 / 60 + '分）'),
+    h('button', {class: 'primary', type: 'button', onclick: function () { drillStart('lang'); }}, '言語 10問（' + DRILL_TIME.lang * 10 / 60 + '分）')]));
+  root.appendChild(h('p', {class: 'note'}, '玉手箱・GAB の形をまねた自作の問題です。計数は毎回ちがう数で出ます。本番は1問10秒前後の速さなので、時間内に解き切る練習をします。'));
+  ['計数', '言語'].forEach(function (type) {
+    var recs = (data.drill || []).filter(function (x) { return x.type === type; }).slice(-14);
+    if (!recs.length) return;
+    var avg = Math.round(recs.slice(-5).reduce(function (a, x) { return a + x.correct / x.total; }, 0) / Math.min(5, recs.length) * 100);
+    root.appendChild(h('section', {class: 'stat'}, [h('div', {class: 'row2'}, [h('b', {}, type), h('span', {}, '直近の正答率 ' + avg + '%（' + recs.length + '回）')]),
+      h('div', {class: 'bars', role: 'img', 'aria-label': type + 'の正答率の推移'}, recs.map(function (x) {
+        var p = Math.round(x.correct / x.total * 100);
+        return h('span', {class: 'b' + (p >= 80 ? ' good' : ''), style: 'height:' + Math.max(4, p) + '%', title: md(x.date) + ' ' + p + '%'});
+      })), h('div', {class: 'axis'}, [h('span', {}, md(recs[0].date)), h('span', {}, '80%の線'), h('span', {}, md(recs[recs.length - 1].date))])]));
+  });
+}
+
+function dayIndex() { return Math.floor(Date.parse(todayYmd() + 'T00:00:00Z') / 86400e3); }
+
+function renderCases(data, root) {
+  var list = data.cases || [];
+  if (!list.length) { root.appendChild(h('p', {class: 'note'}, 'まだ問題がありません。右上の矢印で読み込み直してください。')); return; }
+  var todays = list[dayIndex() % list.length];
+  var cur = list[skFind(list, ui.caseId)] || todays;
+  root.appendChild(h('p', {class: 'note'}, '1日1問。フェルミは「分ける→数字を置く→計算→ざっくり確かめる」、ケースは「目的→現状を分ける→一番効く所→打ち手」の順で書くのが基本です。'));
+  root.appendChild(h('section', {class: 'voice-card'}, [h('span', {class: 'voice-label'}, (cur === todays ? '今日の1問・' : '') + cur.type), h('p', {class: 'voice-q'}, cur.q)]));
+  root.appendChild(h('div', {class: 'f'}, [
+    area('case-' + cur.id, cur.a, 8, function (v) { change({type: 'set', kind: 'cases', id: cur.id, fields: {a: v}}); }, '考え方を箇条書きで（例：人口1.2億人 × …）'),
+    aiBlock('cases', cur, 'AI に採点してもらう')]));
+  root.appendChild(fold('case-list', 'ほかの問題を選ぶ（' + list.filter(function (c) { return c.a; }).length + '/' + list.length + ' 問に答えた）', [
+    h('ul', {class: 'pick-list'}, list.map(function (c) {
+      return h('li', {}, h('button', {class: 'pick' + (c.id === cur.id ? ' on' : ''), type: 'button', onclick: function () { ui.caseId = c.id; ui.open['case-list'] = false; render(true); window.scrollTo(0, 0); }},
+        [c.a ? h('span', {class: 'tag ok'}, '答えた') : null, h('span', {class: 'tag'}, c.type), c.q]));
+    }))], 'fold group'));
 }
 
 // ---------- 情報（予測・道のり・業界） ----------
@@ -383,12 +571,13 @@ function render(force) {
     root.appendChild(h('p', {class: 'note'}, ui.busy ? '読み込んでいます…' : ui.msg === 'offline' ? '電波がつながったら、右上の矢印で読み込みます。' : '右上の矢印で読み込みます。'));
     return;
   }
-  ['deadlines', 'todos', 'preds', 'self', 'es', 'iv', 'logs'].forEach(function (k) { if (!data[k]) data[k] = []; });
+  ['deadlines', 'todos', 'preds', 'self', 'es', 'iv', 'logs', 'cases', 'drill'].forEach(function (k) { if (!data[k]) data[k] = []; });
   if (ui.tab === 'dead') renderDead(data, root);
   else if (ui.tab === 'todo') renderTodo(data, root);
   else if (ui.tab === 'self') renderSelf(data, root);
   else if (ui.tab === 'es') renderEs(data, root);
   else if (ui.tab === 'iv') renderIv(data, root);
+  else if (ui.tab === 'prac') renderPrac(data, root);
   else renderInfo(data, root);
 }
 

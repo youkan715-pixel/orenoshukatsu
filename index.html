@@ -104,8 +104,8 @@ form.f .inline{display:flex;gap:8px;align-items:center;color:var(--fg);font-size
 .pred{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;display:grid;grid-template-columns:7.5em 1fr;gap:2px 10px}
 .pred .when{font-family:var(--mono);font-size:.8rem;color:var(--muted);grid-row:span 2}
 
-nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--panel);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(6,1fr);padding:4px max(4px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 4px) max(4px,env(safe-area-inset-left,0px))}
-nav.tabs button{border:0;background:none;padding:6px 2px;font-size:.72rem;color:var(--muted);display:grid;justify-items:center;gap:2px}
+nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--panel);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(7,1fr);padding:4px max(4px,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 4px) max(4px,env(safe-area-inset-left,0px))}
+nav.tabs button{border:0;background:none;padding:6px 0;font-size:.66rem;color:var(--muted);display:grid;justify-items:center;gap:2px}
 nav.tabs svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8}
 nav.tabs button[aria-selected="true"]{color:var(--accent);font-weight:700}
 .full{grid-column:1/-1}
@@ -143,6 +143,35 @@ details.fb>summary{font-weight:700;color:var(--accent);font-size:.88rem}
 .bar span{display:block;height:100%;background:var(--accent)}
 .mono{font-family:var(--mono)}
 nav.tabs button span{white-space:nowrap}
+main{grid-template-columns:minmax(0,1fr)}
+main>*{min-width:0}
+.row2{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
+.passage{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;line-height:1.8}
+.drill-q{font-size:1.05rem;font-weight:700;margin:0}
+.answers{display:grid;gap:8px}
+.answer{text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;font-size:1rem;font-variant-numeric:tabular-nums}
+.answer:active{background:var(--accent-soft)}
+.start{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.review{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;list-style:none;font-size:.9rem}
+.review.ng{border-color:var(--hot)}
+.review.ok b{color:var(--ok)}
+.review.ng b{color:var(--hot)}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:grid;gap:8px}
+.bars{position:relative;height:90px;display:flex;align-items:flex-end;gap:4px;border-bottom:1px solid var(--line);background:linear-gradient(to top,transparent calc(80% - 1px),var(--line) calc(80% - 1px),var(--line) 80%,transparent 80%)}
+.bars .b{flex:1;max-width:28px;background:var(--accent-soft);border:1px solid var(--accent);border-bottom:0;border-radius:4px 4px 0 0}
+.bars .b.good{background:var(--accent)}
+.axis{display:flex;justify-content:space-between;font-size:.72rem;color:var(--muted)}
+.voice-pick{display:flex;gap:8px;align-items:center}
+.voice-pick select{flex:1;min-width:0;width:0;text-overflow:ellipsis;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel);font-size:15px}
+.voice-card{background:var(--accent-soft);border-radius:14px;padding:14px 16px}
+.voice-label{font-size:.75rem;font-weight:700;color:var(--accent);letter-spacing:.06em}
+.voice-q{margin:4px 0 0;font-size:1.1rem;font-weight:700;line-height:1.5}
+.voice-live{margin:0;min-height:4.5em;white-space:pre-wrap}
+.rec{font-size:1.05rem;padding:14px}
+.rec.on{background:var(--hot)}
+.pick-list{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}
+.pick{width:100%;text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:.9rem}
+.pick.on{border-color:var(--accent)}
 .badge{font-size:.62rem;background:var(--hot);color:var(--panel);border-radius:99px;padding:0 5px;margin-left:2px}
 @media (prefers-reduced-motion:reduce){.icon-btn.spin svg{animation:none}}
 </style>
@@ -161,10 +190,12 @@ nav.tabs button span{white-space:nowrap}
   <button role="tab" data-tab="self" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg><span>自己分析</span></button>
   <button role="tab" data-tab="es" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7M9 7h4"/></svg><span>ES</span></button>
   <button role="tab" data-tab="iv" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4 5h16v10H9l-5 4z"/></svg><span>面接</span></button>
+  <button role="tab" data-tab="prac" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M6 20V10M12 20V4M18 20v-7"/><circle cx="18" cy="6" r="2"/></svg><span>練習</span></button>
   <button role="tab" data-tab="info" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4 21V10M10 21V4M16 21v-7M22 21H2"/></svg><span>情報</span></button>
 </nav>
 <script src="core.js"></script>
 <script src="content.js"></script>
+<script src="drill.js"></script>
 <script src="store.js"></script>
 <script src="app.js"></script>
 </body>

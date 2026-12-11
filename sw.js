@@ -1,7 +1,7 @@
 // オフライン対応。まず保存済みの画面を返し、裏で新しい版を取りに行く。
 // 画面のファイルを直したら CACHE の数字を上げる。
-const CACHE = 'shukatsu-v3';
-const FILES = ['./', 'index.html', 'app.js', 'store.js', 'core.js', 'content.js', 'manifest.json', 'icon.svg', 'icon.png'];
+const CACHE = 'shukatsu-v4';
+const FILES = ['./', 'index.html', 'app.js', 'store.js', 'core.js', 'content.js', 'drill.js', 'manifest.json', 'icon.svg', 'icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });

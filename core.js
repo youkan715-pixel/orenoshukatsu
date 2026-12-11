@@ -16,14 +16,19 @@ var SK_KINDS = {
     head: ['ID', '会社', '設問', '字数', '本文', '状態（下書き／提出済）', 'AIの添削']},
   iv: {sheet: '面接練習', cols: ['id', 'q', 'a', 'feedback'], head: ['ID', '質問', '自分の答え', 'AIの感想']},
   logs: {sheet: '面接記録', cols: ['id', 'date', 'company', 'asked', 'answer', 'reflect'],
-    head: ['ID', '日付', '会社', '聞かれたこと', '答えたこと', '反省・次に直すこと'], dateCol: 'B'}
+    head: ['ID', '日付', '会社', '聞かれたこと', '答えたこと', '反省・次に直すこと'], dateCol: 'B'},
+  cases: {sheet: 'ケース', cols: ['id', 'type', 'q', 'a', 'feedback'], head: ['ID', '種類', '問題', '自分の答え', 'AIの採点']},
+  drill: {sheet: 'Webテスト記録', cols: ['id', 'date', 'type', 'correct', 'total', 'seconds'],
+    head: ['ID', '日付', '種類', '正解', '問題数', 'かかった秒'], dateCol: 'B'}
 };
 // 画面から書きかえてよい列。
 var SK_EDITABLE = {
   deadlines: ['status'], todos: ['done'], self: ['a'], es: ['company', 'question', 'limit', 'text', 'status'],
-  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect']
+  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect'], cases: ['a'], drill: []
 };
-var SK_ADDABLE = {deadlines: 1, todos: 1, iv: 1, es: 1, logs: 1};
+var SK_ADDABLE = {deadlines: 1, todos: 1, iv: 1, es: 1, logs: 1, drill: 1};
+// AI にたのめる種類と、その本文の列。
+var SK_AI_TEXT = {es: 'text', iv: 'a', cases: 'a'};
 
 // 日付を yyyy-MM-dd にそろえる。シートが日付型に変えてしまったもの、2026/12/16 の形も読む。
 function skDate(v) {
@@ -60,6 +65,9 @@ function skNorm(kind, o, rowNo) {
     if (SK_ES_STATUSES.indexOf(out.status) < 0) out.status = '下書き';
   } else if (kind === 'logs') {
     out.date = skDate(o.date);
+  } else if (kind === 'drill') {
+    out.date = skDate(o.date);
+    ['correct', 'total', 'seconds'].forEach(function (c) { out[c] = /^\d+$/.test(out[c]) ? Number(out[c]) : 0; });
   }
   return out;
 }
@@ -168,6 +176,7 @@ function skApply(data, op) {
     if (op.kind === 'es') { o.feedback = ''; if (!o.company && !o.question) return false; }
     if (op.kind === 'iv') { o.feedback = ''; if (!o.q) return false; }
     if (op.kind === 'logs' && !o.company && !o.asked) return false;
+    if (op.kind === 'drill' && (!o.date || !o.type || !o.total || o.correct > o.total)) return false;
     list.push(o); return true;
   }
   if (op.type === 'del') {
@@ -202,13 +211,22 @@ function skEsPrompt(es, data) {
     '【面接で聞かれそうなこと】この ES から深掘りされそうな質問を2つ';
 }
 
-// 面接の答えへの感想をたのむ文。
-function skIvPrompt(iv, data) {
+// 面接の答えへの感想をたのむ文。spoken は声で話したものを文字にした時。
+function skIvPrompt(iv, data, spoken) {
   var self = skSelfSummary(data);
-  return 'あなたは面接官です。次の質問への答えを評価してください。\n\n質問：' + iv.q + '\n\n答え：\n' + iv.a +
+  return 'あなたは面接官です。次の質問への答えを評価してください。\n\n質問：' + iv.q + '\n\n答え' +
+    (spoken ? '（声で話した内容を自動で文字にしたもの。変換ミスや句読点は気にせず、話の中身と伝わりやすさを見てください。話した時間：' + spoken + '秒）' : '') + '：\n' + iv.a +
     (self ? '\n\n参考：本人の自己分析メモ\n' + self : '') +
     '\n\n次の形で答えてください。\n【面接官の印象】ひとことで\n【良いところ】\n【直すところ】大事な順に3つまで\n' +
     '【話す時の例】1分で話せる長さ（300字ほど）。本人の経験にない事実は足さない\n【次に聞かれる深掘り】2つ';
+}
+
+// ケース面接・フェルミ推定の採点をたのむ文。
+function skCasePrompt(c) {
+  return 'あなたは戦略コンサルの面接官です。次の' + (c.type || 'ケース') + 'の問題への学生の答えを採点してください。\n\n問題：' + c.q + '\n\n答え：\n' + c.a +
+    '\n\n次の形で答えてください。\n【点数】10点満点で、ひとこと理由\n【考える順番】分け方（構造）は筋が通っているか。もれや重なりはないか\n' +
+    '【数字の置き方】' + (c.type === 'フェルミ' ? '置いた数字は妥当か。どう確かめればよいか' : '打ち手に根拠や大きさの見積もりがあるか') + '\n' +
+    '【良い答えの骨組み】模範の分け方と流れを箇条で（数字の例つき）\n【次に面接官が聞くこと】2つ';
 }
 
 // 受け付け口。deps は読み書きの道具（GAS ならシート、見本サーバーならメモリ）。
@@ -226,13 +244,14 @@ function skHandle(req, deps) {
   }
   if (req.action === 'ai') {
     var d = deps.read(), kind = req.kind;
-    if (kind !== 'es' && kind !== 'iv') return {ok: false, error: 'bad'};
+    if (!SK_AI_TEXT[kind]) return {ok: false, error: 'bad'};
     var i = skFind(d[kind] || [], req.id);
     if (i < 0) return {ok: false, error: 'notfound'};
     var item = d[kind][i];
-    if (!(kind === 'es' ? item.text : item.a)) return {ok: false, error: 'empty'};
+    if (!item[SK_AI_TEXT[kind]]) return {ok: false, error: 'empty'};
+    var prompt = kind === 'es' ? skEsPrompt(item, d) : kind === 'iv' ? skIvPrompt(item, d, Number(req.spoken) || 0) : skCasePrompt(item);
     var text;
-    try { text = deps.ai(SK_AI_SYSTEM, kind === 'es' ? skEsPrompt(item, d) : skIvPrompt(item, d)); }
+    try { text = deps.ai(SK_AI_SYSTEM, prompt); }
     catch (e) { return {ok: false, error: String(e && e.message || e) === 'nokey' ? 'nokey' : 'ai'}; }
     item.feedback = text;
     deps.write({type: 'feedback', kind: kind, id: item.id}, d);
@@ -357,12 +376,39 @@ var SK_SEED = {
     'ケース：国内のカフェの市場規模はどれくらいですか（考え方を説明してください）',
     'ケース：あるカフェチェーンの売上を3年で2倍にするには'
   ].map(function (q, i) { return {id: 'q' + ('0' + (i + 1)).slice(-2), q: q, a: '', feedback: ''}; }),
-  logs: []
+  logs: [],
+  cases: [
+    ['フェルミ', '日本国内で1年間に売れるコンビニのおにぎりは何個ですか'],
+    ['フェルミ', '国内のカフェの市場規模（1年間の売上）はいくらですか'],
+    ['フェルミ', '東京23区にある美容院の数はいくつですか'],
+    ['フェルミ', '日本で1年間に売れる傘の本数は何本ですか'],
+    ['フェルミ', '日本国内のフィットネスジムの市場規模はいくらですか'],
+    ['フェルミ', '山手線の1日の乗客数は何人ですか'],
+    ['フェルミ', '日本で1年間に使われるトイレットペーパーは何ロールですか'],
+    ['フェルミ', '全国の小学校にあるピアノの台数は何台ですか'],
+    ['フェルミ', '日本国内のペットフードの市場規模はいくらですか'],
+    ['フェルミ', '渋谷駅前のスクランブル交差点を1日に渡る人は何人ですか'],
+    ['フェルミ', '日本で1年間に行われる結婚式の市場規模はいくらですか'],
+    ['フェルミ', '日本国内で1日に配達される宅配便の個数は何個ですか'],
+    ['ケース', 'あるカフェチェーンの売上を3年で2倍にするには、どうしますか'],
+    ['ケース', '地方の老舗旅館の利益を上げるには、どうしますか'],
+    ['ケース', '大学の学食の昼の混雑を減らすには、どうしますか'],
+    ['ケース', 'ある地方のバス会社の赤字を減らすには、どうしますか'],
+    ['ケース', '回転寿司チェーンの客数を増やすには、どうしますか'],
+    ['ケース', '町の本屋の売上を伸ばすには、どうしますか'],
+    ['ケース', 'あるスポーツジムの退会者を減らすには、どうしますか'],
+    ['ケース', '国内のコーヒー豆メーカーが若い世代の売上を伸ばすには、どうしますか'],
+    ['ケース', '映画館の平日の来場者を増やすには、どうしますか'],
+    ['ケース', 'ある家電メーカーがスマートスピーカーで日本の首位をとるには、どうしますか'],
+    ['ケース', '地方の農家の収入を上げるには、どうしますか'],
+    ['ケース', 'コンビニのフードロスを半分にするには、どうしますか']
+  ].map(function (r, i) { return {id: 'c' + ('0' + (i + 1)).slice(-2), type: r[0], q: r[1], a: '', feedback: ''}; }),
+  drill: []
 };
 
 if (typeof module !== 'undefined') {
   module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_SEED: SK_SEED,
     skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
     skMail: skMail, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
-    skIvPrompt: skIvPrompt, skSelfSummary: skSelfSummary};
+    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT};
 }
