@@ -72,10 +72,24 @@ function createStore(env) {
     return true;
   }
 
+  // AI に添削・感想をたのむ。先に送信待ちを送ってから（最新の本文で見てもらうため）。答えは手元にも保存する。
+  async function ai(kind, id) {
+    if (!config()) return {error: 'config'};
+    var f = await flush();
+    if (f.error) return {error: f.error};
+    var r;
+    try { r = await call({action: 'ai', kind: kind, id: id}); } catch (e) { return {error: 'offline'}; }
+    if (!r || !r.ok) return {error: (r && r.error) || 'offline'};
+    var d = data();
+    if (d && d[kind]) d[kind].forEach(function (x) { if (x.id === id) x.feedback = r.feedback; });
+    write('data', d);
+    return {feedback: r.feedback};
+  }
+
   function newId(prefix) { return prefix + env.now().toString(36) + Math.floor(env.random() * 1296).toString(36); }
 
   return {config: config, setConfig: setConfig, data: data, savedAt: savedAt, outbox: outbox,
-          refresh: refresh, flush: flush, change: change, newId: newId};
+          refresh: refresh, flush: flush, change: change, ai: ai, newId: newId};
 }
 
 if (typeof module !== 'undefined') module.exports = {createStore: createStore};

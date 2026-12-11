@@ -1,20 +1,29 @@
-// 就活ボード：判断だけを置く（シート・メール・通信には触らない）。
+// 俺の就活：判断だけを置く（シート・メール・通信には触らない）。
 // Google Apps Script でも Node（試験・見本サーバー）でも同じファイルが動く。
 // 画面（index.html）も読み込む。Apps Script では main.js と同じ場所に並ぶので、関数名は main.js と重ねない（main.js 側は名前の最後に _ を付ける）。
 
 var SK_STATUSES = ['', '応募済', '見送り'];
+var SK_ES_STATUSES = ['下書き', '提出済'];
 
-// シートの列の並び（1行目は見出し）。
-var SK_COLS = {
-  deadlines: ['id', 'date', 'company', 'what', 'memo', 'important', 'status'],
-  todos: ['id', 'text', 'due', 'done'],
-  preds: ['when', 'company', 'what']
+// シートの列の並び（1行目は見出し）。シート名も持つ。
+var SK_KINDS = {
+  deadlines: {sheet: '締切', cols: ['id', 'date', 'company', 'what', 'memo', 'important', 'status', 'about', 'growth'],
+    head: ['ID', '締切日', '会社', '内容', 'メモ', '重要', '状態（空=まだ／応募済／見送り）', 'どんなもの', '成長・就活へのつながり'], dateCol: 'B'},
+  todos: {sheet: 'やること', cols: ['id', 'text', 'due', 'done'], head: ['ID', 'やること', '期限', '済'], dateCol: 'C'},
+  preds: {sheet: '予測', cols: ['when', 'company', 'what'], head: ['時期', '業界・会社', '内容']},
+  self: {sheet: '自己分析', cols: ['id', 'group', 'q', 'a'], head: ['ID', '分類', '問い', '答え']},
+  es: {sheet: 'ES', cols: ['id', 'company', 'question', 'limit', 'text', 'status', 'feedback'],
+    head: ['ID', '会社', '設問', '字数', '本文', '状態（下書き／提出済）', 'AIの添削']},
+  iv: {sheet: '面接練習', cols: ['id', 'q', 'a', 'feedback'], head: ['ID', '質問', '自分の答え', 'AIの感想']},
+  logs: {sheet: '面接記録', cols: ['id', 'date', 'company', 'asked', 'answer', 'reflect'],
+    head: ['ID', '日付', '会社', '聞かれたこと', '答えたこと', '反省・次に直すこと'], dateCol: 'B'}
 };
-var SK_HEADERS = {
-  deadlines: ['ID', '締切日', '会社', '内容', 'メモ', '重要', '状態（空=まだ／応募済／見送り）'],
-  todos: ['ID', 'やること', '期限', '済'],
-  preds: ['時期', '業界・会社', '内容']
+// 画面から書きかえてよい列。
+var SK_EDITABLE = {
+  deadlines: ['status'], todos: ['done'], self: ['a'], es: ['company', 'question', 'limit', 'text', 'status'],
+  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect']
 };
+var SK_ADDABLE = {deadlines: 1, todos: 1, iv: 1, es: 1, logs: 1};
 
 // 日付を yyyy-MM-dd にそろえる。シートが日付型に変えてしまったもの、2026/12/16 の形も読む。
 function skDate(v) {
@@ -34,39 +43,50 @@ function skBool(v) {
   return s === 'true' || s === '○' || s === '◯' || s === '1' || s === 'y' || s === 'yes' || s === '済' || s === '✓';
 }
 
+function skStr(v) { return String(v === null || v === undefined ? '' : v).trim(); }
+
+// 1件の中身を、種類ごとの決まった形にそろえる（シートから読んだ時も、画面から足した時も通す）。
+function skNorm(kind, o, rowNo) {
+  var out = {};
+  SK_KINDS[kind].cols.forEach(function (c) { out[c] = skStr(o[c]); });
+  if (out.id === '' && kind !== 'preds') out.id = 'row' + rowNo;
+  if (kind === 'deadlines') {
+    out.date = skDate(o.date); out.important = skBool(o.important);
+    if (SK_STATUSES.indexOf(out.status) < 0) out.status = '';
+  } else if (kind === 'todos') {
+    out.due = skDate(o.due); out.done = skBool(o.done);
+  } else if (kind === 'es') {
+    out.limit = /^\d+$/.test(out.limit) ? Number(out.limit) : '';
+    if (SK_ES_STATUSES.indexOf(out.status) < 0) out.status = '下書き';
+  } else if (kind === 'logs') {
+    out.date = skDate(o.date);
+  }
+  return out;
+}
+
 // シートの行（見出しを除く）を中身の一覧にする。空の行は飛ばす。
 function skRows(kind, rows) {
-  var cols = SK_COLS[kind], out = [];
+  var cols = SK_KINDS[kind].cols, out = [];
   for (var i = 1; i < rows.length; i++) {
-    var r = rows[i], o = {}, blank = true;
+    var o = {}, blank = true;
     for (var c = 0; c < cols.length; c++) {
-      var v = r[c] === undefined || r[c] === null ? '' : r[c];
-      if (String(v).trim() !== '') blank = false;
+      var v = rows[i][c];
+      if (skStr(v) !== '') blank = false;
       o[cols[c]] = v;
     }
-    if (blank) continue;
-    if (kind === 'deadlines') {
-      o.id = String(o.id).trim() || 'row' + (i + 1);
-      o.date = skDate(o.date);
-      o.company = String(o.company).trim(); o.what = String(o.what).trim(); o.memo = String(o.memo).trim();
-      o.important = skBool(o.important);
-      o.status = SK_STATUSES.indexOf(String(o.status).trim()) >= 0 ? String(o.status).trim() : '';
-    } else if (kind === 'todos') {
-      o.id = String(o.id).trim() || 'row' + (i + 1);
-      o.text = String(o.text).trim(); o.due = skDate(o.due); o.done = skBool(o.done);
-    } else {
-      o.when = String(o.when).trim(); o.company = String(o.company).trim(); o.what = String(o.what).trim();
-    }
-    out.push(o);
+    if (!blank) out.push(skNorm(kind, o, i + 1));
   }
   return out;
 }
 
 // 中身1件をシートの1行にする（書き込み用）。
 function skRow(kind, o) {
-  if (kind === 'deadlines') return [o.id, o.date, o.company || '', o.what || '', o.memo || '', o.important ? '○' : '', o.status || ''];
-  if (kind === 'todos') return [o.id, o.text || '', o.due || '', o.done ? '済' : ''];
-  return [o.when || '', o.company || '', o.what || ''];
+  return SK_KINDS[kind].cols.map(function (c) {
+    var v = o[c];
+    if (c === 'important') return v ? '○' : '';
+    if (c === 'done') return v ? '済' : '';
+    return v === undefined || v === null ? '' : v;
+  });
 }
 
 function skDays(fromYmd, toYmd) {
@@ -101,75 +121,175 @@ function skMail(items, today, appUrl) {
   });
   var first = items[0].days === 0 ? '今日' : items[0].days === 1 ? '明日' : 'あと' + items[0].days + '日';
   return {
-    subject: '就活ボード：' + first + '締切 ほか' + items.length + '件',
-    body: skMd(today) + ' の就活ボード\n\n' + lines.join('\n') + '\n' + (appUrl ? '\n開く: ' + appUrl + '\n' : '')
+    subject: '俺の就活：' + first + '締切 ほか' + items.length + '件',
+    body: skMd(today) + ' の俺の就活\n\n' + lines.join('\n') + '\n' + (appUrl ? '\n開く: ' + appUrl + '\n' : '')
   };
 }
 
+function skFind(list, id) { for (var i = 0; i < list.length; i++) if (list[i].id === id) return i; return -1; }
+
+// 昔の書き方の変更（v1 の画面が送信待ちに残しているもの）を、今の書き方に直す。
+function skUpgradeOp(op) {
+  if (!op || !op.type) return null;
+  switch (op.type) {
+    case 'status': return {type: 'set', kind: 'deadlines', id: op.id, fields: {status: op.status}};
+    case 'todo': return {type: 'set', kind: 'todos', id: op.id, fields: {done: !!op.done}};
+    case 'addDeadline': return {type: 'add', kind: 'deadlines', item: {id: op.id, date: op.date, company: op.company, what: op.what, memo: op.memo, important: op.important}};
+    case 'addTodo': return {type: 'add', kind: 'todos', item: {id: op.id, text: op.text, due: op.due}};
+    case 'delDeadline': return {type: 'del', kind: 'deadlines', id: op.id};
+    case 'delTodo': return {type: 'del', kind: 'todos', id: op.id};
+  }
+  return op;
+}
+
 // 画面からの変更1件を、データに当てる。同じ変更が2回届いても結果は同じになる（送信待ちの再送に備える）。
+//   {type:'set', kind, id, fields} / {type:'add', kind, item} / {type:'del', kind, id}
 // 戻り値は変わったかどうか。data はその場で書き換える。
 function skApply(data, op) {
-  if (!op || !op.type) return false;
-  var list = op.type.indexOf('Todo') >= 0 || op.type === 'todo' ? data.todos : data.deadlines;
-  var find = function () { for (var i = 0; i < list.length; i++) if (list[i].id === op.id) return i; return -1; };
-  var i = find();
-  switch (op.type) {
-    case 'status':
-      if (i < 0 || SK_STATUSES.indexOf(op.status) < 0 || list[i].status === op.status) return false;
-      list[i].status = op.status; return true;
-    case 'addDeadline':
-      if (i >= 0 || !skDate(op.date) || !String(op.company || '').trim()) return false;
-      list.push({id: op.id, date: skDate(op.date), company: String(op.company).trim(), what: String(op.what || '').trim(),
-                 memo: String(op.memo || '').trim(), important: !!op.important, status: ''});
-      return true;
-    case 'delDeadline':
-    case 'delTodo':
-      if (i < 0) return false;
-      list.splice(i, 1); return true;
-    case 'todo':
-      if (i < 0 || list[i].done === !!op.done) return false;
-      list[i].done = !!op.done; return true;
-    case 'addTodo':
-      if (i >= 0 || !String(op.text || '').trim()) return false;
-      list.push({id: op.id, text: String(op.text).trim(), due: skDate(op.due), done: false});
-      return true;
+  op = skUpgradeOp(op);
+  if (!op || !SK_KINDS[op.kind] || op.kind === 'preds') return false;
+  var list = data[op.kind] || (data[op.kind] = []);
+  if (op.type === 'set') {
+    var i = skFind(list, op.id);
+    if (i < 0 || !op.fields) return false;
+    var next = {};
+    Object.keys(list[i]).forEach(function (k) { next[k] = list[i][k]; });
+    Object.keys(op.fields).forEach(function (k) { if (SK_EDITABLE[op.kind].indexOf(k) >= 0) next[k] = op.fields[k]; });
+    next = skNorm(op.kind, next, 0);
+    if (JSON.stringify(next) === JSON.stringify(list[i])) return false;
+    list[i] = next; return true;
+  }
+  if (op.type === 'add') {
+    var it = op.item || {};
+    if (!SK_ADDABLE[op.kind] || !skStr(it.id) || skFind(list, skStr(it.id)) >= 0) return false;
+    var o = skNorm(op.kind, it, 0);
+    if (op.kind === 'deadlines') { o.status = ''; if (!o.date || !o.company) return false; }
+    if (op.kind === 'todos') { o.done = false; if (!o.text) return false; }
+    if (op.kind === 'es') { o.feedback = ''; if (!o.company && !o.question) return false; }
+    if (op.kind === 'iv') { o.feedback = ''; if (!o.q) return false; }
+    if (op.kind === 'logs' && !o.company && !o.asked) return false;
+    list.push(o); return true;
+  }
+  if (op.type === 'del') {
+    var j = skFind(list, op.id);
+    if (j < 0) return false;
+    list.splice(j, 1); return true;
   }
   return false;
 }
 
+// ---------- AI（添削・面接の練習） ----------
+
+// 自己分析の答えを、AI に渡す短いまとめにする。空の答えは渡さない。
+function skSelfSummary(data) {
+  var lines = (data.self || []).filter(function (s) { return s.a; }).map(function (s) { return '・' + s.q + ' → ' + s.a; });
+  var text = lines.join('\n');
+  return text.length > 3000 ? text.slice(0, 3000) + '…' : text;
+}
+
+var SK_AI_SYSTEM = 'あなたは日本の新卒就活（外資系・コンサル・総合商社・日系大手）に詳しいキャリアアドバイザーです。' +
+  '相手は2029年3月卒業予定の大学2年生（院進なし）。やさしい言葉で、短く、具体的に答えてください。' +
+  '前置きやあいさつは書かず、見出しは【】で囲みます。Markdown の記号（#、*、表）は使いません。';
+
+// ES の添削をたのむ文。
+function skEsPrompt(es, data) {
+  var self = skSelfSummary(data);
+  return '次の ES を添削してください。\n\n会社：' + (es.company || '（未記入）') + '\n設問：' + (es.question || '（未記入）') +
+    '\n字数の上限：' + (es.limit ? es.limit + '字' : '指定なし') + '（今は' + es.text.length + '字）\n\n本文：\n' + es.text +
+    (self ? '\n\n参考：本人の自己分析メモ\n' + self : '') +
+    '\n\n次の形で答えてください。\n【良いところ】2つまで\n【直すところ】大事な順に3つまで。どこをどう直すかを具体的に\n' +
+    '【書き直し例】' + (es.limit ? es.limit + '字以内で' : '同じくらいの長さで') + '。本人の経験にない事実は足さない\n' +
+    '【面接で聞かれそうなこと】この ES から深掘りされそうな質問を2つ';
+}
+
+// 面接の答えへの感想をたのむ文。
+function skIvPrompt(iv, data) {
+  var self = skSelfSummary(data);
+  return 'あなたは面接官です。次の質問への答えを評価してください。\n\n質問：' + iv.q + '\n\n答え：\n' + iv.a +
+    (self ? '\n\n参考：本人の自己分析メモ\n' + self : '') +
+    '\n\n次の形で答えてください。\n【面接官の印象】ひとことで\n【良いところ】\n【直すところ】大事な順に3つまで\n' +
+    '【話す時の例】1分で話せる長さ（300字ほど）。本人の経験にない事実は足さない\n【次に聞かれる深掘り】2つ';
+}
+
 // 受け付け口。deps は読み書きの道具（GAS ならシート、見本サーバーならメモリ）。
-//   deps.secret: 合言葉 / deps.read(): {deadlines, todos, preds} / deps.write(op, data): 変更を保存
+//   deps.secret: 合言葉 / deps.read(): 全部の中身 / deps.write(op, data): 変更を保存
+//   deps.ai(system, prompt): AI の答え（文字）。キーが無ければ例外 'nokey'
 function skHandle(req, deps) {
   if (!req || typeof req !== 'object') return {ok: false, error: 'bad'};
   if (!deps.secret || req.key !== deps.secret) return {ok: false, error: 'key'};
   if (req.action === 'all') return {ok: true, data: deps.read()};
   if (req.action === 'op') {
-    var data = deps.read();
-    var changed = skApply(data, req.op);
-    if (changed) deps.write(req.op, data);
+    var data = deps.read(), op = skUpgradeOp(req.op);
+    var changed = skApply(data, op);
+    if (changed) deps.write(op, data);
     return {ok: true, changed: changed};
+  }
+  if (req.action === 'ai') {
+    var d = deps.read(), kind = req.kind;
+    if (kind !== 'es' && kind !== 'iv') return {ok: false, error: 'bad'};
+    var i = skFind(d[kind] || [], req.id);
+    if (i < 0) return {ok: false, error: 'notfound'};
+    var item = d[kind][i];
+    if (!(kind === 'es' ? item.text : item.a)) return {ok: false, error: 'empty'};
+    var text;
+    try { text = deps.ai(SK_AI_SYSTEM, kind === 'es' ? skEsPrompt(item, d) : skIvPrompt(item, d)); }
+    catch (e) { return {ok: false, error: String(e && e.message || e) === 'nokey' ? 'nokey' : 'ai'}; }
+    item.feedback = text;
+    deps.write({type: 'feedback', kind: kind, id: item.id}, d);
+    return {ok: true, feedback: text};
   }
   return {ok: false, error: 'action'};
 }
 
-// 最初にシートへ入れる中身（2026-12-11 時点。外資就活ドットコムの 12/10 掲載と、28卒実績からの予測）。
+// ---------- 最初に入れる中身 ----------
+// 締切は 2026-12-11 時点（外資就活ドットコムの 12/10 掲載と、28卒実績からの予測）。
+// 「どんなもの」は公開情報と一般的な形式からの説明。細かい中身は各社の募集ページで確かめる。
+
 var SK_SEED = {
   deadlines: [
-    ['d01', '2026-12-12', 'リブ・コンサルティング', '3daysインターン（ES不要・選考直結）', '中堅の経営コンサル', false],
-    ['d02', '2026-12-14', 'プロレド・パートナーズ', 'ロジカルシンキング・ケース面接入門', 'ケース面接の入門に', false],
-    ['d03', '2026-12-15', 'キャディ', 'ファーストキャリアの選び方セミナー', '', false],
-    ['d04', '2026-12-16', 'P&Gジャパン', 'PGQUEST（ビジネスコンテスト）', '外資メーカー本命なら最優先', true],
-    ['d05', '2026-12-21', 'GMOインターネットグループ', 'オンライン説明会（経営幹部候補）', '', false],
-    ['d06', '2026-12-21', 'プロレド・パートナーズ', 'コンサル業界セミナー', '業界研究に', false],
-    ['d07', '2026-12-31', 'GMOインターネットグループ', '超早期1dayインターン（選考直結）', '面接の練習に', false],
-    ['d08', '2027-01-08', 'キャディ', '1-Dayインターン（本選考直結）', '', false],
-    ['d09', '2027-01-10', '外資就活ドットコム', 'Meetup KICK OFF 2027 東京', 'デロイトほか座談会', false],
-    ['d10', '2027-01-15', '外資就活ドットコム', '外資就活Expo 東京（1/17 渋谷）締切15:00', 'Amazon・P&G・三菱商事・SMBC・MS・BCG講演', true],
-    ['d11', '2027-01-20', 'レイヤーズ・コンサルティング', '1日GDインターン（本選考優遇）', 'GDの練習に', false],
-    ['d12', '2027-02-01', 'アビームコンサルティング', '29卒プレエントリー', '登録だけでOK', false],
-    ['d13', '2027-02-24', '外資就活ドットコム', '外資就活Expo 関西', '', false],
-    ['d14', '2027-03-31', 'GMOインターネットグループ', '1か月ビジネスインターンほか', 'ガクチカ作りに', false]
-  ].map(function (r) { return {id: r[0], date: r[1], company: r[2], what: r[3], memo: r[4], important: r[5], status: ''}; }),
+    ['d01', '2026-12-12', 'リブ・コンサルティング', '3daysインターン（ES不要・選考直結）', '中堅の経営コンサル', false,
+      '中堅・中小企業の経営を支えるコンサル会社の3日間インターン（3月開催）。ES なしで申し込め、本選考につながる形。この種のインターンは、チームで企業の課題を考えて最後に発表する形式が多い。',
+      'コンサルの仕事を、本や説明会でなく自分の手で試せる。チームで議論して発表する経験は、のちの外資コンサルのジョブやグループディスカッションの練習になる。3日間をやり切った話は、そのままガクチカや面接の材料になる。'],
+    ['d02', '2026-12-14', 'プロレド・パートナーズ', 'ロジカルシンキング・ケース面接入門', 'ケース面接の入門に', false,
+      'コンサル会社による、筋道立てて考える方法と、ケース面接（その場で出された経営の問題を面接官と議論する面接）の入門講座。',
+      '戦略コンサルや総合コンサルの選考の山場はケース面接。独学より早く「型」をつかめる。考え方は ES の書き方や面接の受け答えにも効くので、コンサル以外を受ける場合も役に立つ。'],
+    ['d03', '2026-12-15', 'キャディ', 'ファーストキャリアの選び方セミナー', '', false,
+      '製造業向けのサービスを作るスタートアップによる、最初の就職先の選び方を考えるセミナー。',
+      '大企業かベンチャーか、外資か日系か、を考える材料になる。自分が仕事で大事にしたいこと（自己分析の「価値観」）を言葉にするきっかけにもなる。'],
+    ['d04', '2026-12-16', 'P&Gジャパン', 'PGQUEST（ビジネスコンテスト）', '外資メーカー本命なら最優先', true,
+      '外資系の日用品メーカー P&G が開く、学生向けのビジネスコンテスト。チームで課題に取り組み、社員の前で発表する形が一般的。',
+      'P&G は若手にブランドを任せることで知られ、29卒向けの募集が最も早い会社の一つ。会社の人に名前と顔を覚えてもらえる場になり、マーケティングの考え方も体験できる。結果に関係なく「外資の選考の雰囲気」を早く知れる。'],
+    ['d05', '2026-12-21', 'GMOインターネットグループ', 'オンライン説明会（経営幹部候補）', '', false,
+      'インターネット事業の大手グループによる、将来の経営幹部候補向け採用のオンライン説明会。',
+      'メガベンチャーの若手の任され方を知れる。外資や大手と比べる「ものさし」が増える。家から参加できるので、業界研究の最初の一歩に向く。'],
+    ['d06', '2026-12-21', 'プロレド・パートナーズ', 'コンサル業界セミナー', '業界研究に', false,
+      'コンサル業界の全体（戦略・総合・IT など）の違いや仕事の中身を説明するセミナー。',
+      'コンサルの種類の違いを知ると、どこを受けるか決めやすくなる。1〜3月に集中するコンサルの募集に向けた下調べになる。'],
+    ['d07', '2026-12-31', 'GMOインターネットグループ', '超早期1dayインターン（選考直結）', '面接の練習に', false,
+      '1日で参加できる、本選考につながるインターン。',
+      '本番の選考（ES・面接）を早いうちに経験できる。ここで受けた質問や反省は「面接記録」に残し、春の本命の選考に生かす。'],
+    ['d08', '2027-01-08', 'キャディ', '1-Dayインターン（本選考直結）', '', false,
+      'スタートアップの仕事を1日で体験するインターン。本選考につながる形。',
+      'ベンチャーの仕事の速さや任され方を体験できる。選考に出ること自体が、ES と面接の練習になる。'],
+    ['d09', '2027-01-10', '外資就活ドットコム', 'Meetup KICK OFF 2027 東京', 'デロイトほか座談会', false,
+      '就活サイトが開く、企業の社員と少人数で話せる対面の座談会。',
+      '説明会では聞けない本音（働き方、選考で見ているところ）を直接聞ける。社員と話すのに慣れておくと、OB・OG 訪問や面接で緊張しにくくなる。'],
+    ['d10', '2027-01-15', '外資就活ドットコム', '外資就活Expo 東京（1/17 渋谷）締切15:00', 'Amazon・P&G・三菱商事・SMBC・MS・BCG講演', true,
+      '29卒向けの大きな合同説明会。外資・商社・銀行・コンサルなどが一か所に集まり、BCG の講演もある。',
+      '一日で何業界も比べられる、2年生のうちで一番効率のいい業界研究の場。気になる会社を3つに絞る材料になり、29卒で早く動いている人たちの空気も知れる。'],
+    ['d11', '2027-01-20', 'レイヤーズ・コンサルティング', '1日GDインターン（本選考優遇）', 'GDの練習に', false,
+      'グループディスカッション（数人で議論して結論を出す選考）を1日で体験するインターン。本選考で優遇がある。',
+      'GD は商社や日系大手で特に重視される。早いうちに場数を踏むと、本番で落ち着いて議論を前に進められる。'],
+    ['d12', '2027-02-01', 'アビームコンサルティング', '29卒プレエントリー', '登録だけでOK', false,
+      '総合コンサル会社のマイページ登録。登録すると、インターンや選考の案内が届く。',
+      '28卒でも大学2年の冬から人気だった会社。登録しておけば、3月のコンサル募集の山を見逃さない。'],
+    ['d13', '2027-02-24', '外資就活ドットコム', '外資就活Expo 関西', '', false,
+      '東京の Expo と同じ形の、29卒向け合同説明会の大阪（グランフロント大阪）版。',
+      '東京に行けなかった時の取り返しになる。東京で話を聞いた会社の、2回目の接点にもできる。'],
+    ['d14', '2027-03-31', 'GMOインターネットグループ', '1か月ビジネスインターンほか', 'ガクチカ作りに', false,
+      '1か月かけて実際の事業に関わるインターン。',
+      '1か月の実務は、ES や面接で話せる「学生時代に力を入れたこと」になる。春休みにやれば、4〜6月の本番の選考に間に合う。']
+  ].map(function (r) { return {id: r[0], date: r[1], company: r[2], what: r[3], memo: r[4], important: r[5], status: '', about: r[6], growth: r[7]}; }),
   todos: [
     ['t01', '外資就活ドットコム・ONE CAREER に29卒で登録し、志望企業をフォロー', ''],
     ['t02', 'P&G「PGQUEST」を見て出るか決める', '2026-12-16'],
@@ -177,7 +297,7 @@ var SK_SEED = {
     ['t04', 'ケース面接入門（12/14）か GMO 1dayインターン（12/31）に1つ申し込む', '2026-12-14'],
     ['t05', '玉手箱の問題集を1冊買う', ''],
     ['t06', '業界リサーチを読んで、気になる業界を3つに絞る', ''],
-    ['t07', '自己分析シートの「基本」を埋める（学部・英語・得意不得意）', '']
+    ['t07', '自己分析の「基本」を埋める（学部・英語・得意不得意）', '']
   ].map(function (r) { return {id: r[0], text: r[1], due: r[2], done: false}; }),
   preds: [
     ['2027年1月〜', '戦略コンサル（BCG ほか）', '29卒向け募集が出始める'],
@@ -196,11 +316,53 @@ var SK_SEED = {
     ['2027年10月〜', '総合商社', '秋冬インターン（2〜3割が内定）'],
     ['2027年12月〜', '三井物産', 'インターン第1クール締切（参加しないと入社不可）'],
     ['2028年3〜6月', '日系大手・商社', '本選考']
-  ].map(function (r) { return {when: r[0], company: r[1], what: r[2]}; })
+  ].map(function (r) { return {when: r[0], company: r[1], what: r[2]}; }),
+  self: [
+    ['基本', '大学・学部・学科'],
+    ['基本', '英語力（TOEIC の点、話せるか）'],
+    ['基本', '数字や論理を考えるのは得意？苦手？'],
+    ['基本', '住みたい場所・海外で働きたいか'],
+    ['人生の転機', '小中学校で一番頑張ったこと・印象に残っていること'],
+    ['人生の転機', '高校で一番頑張ったこと・印象に残っていること'],
+    ['人生の転機', '大学に入ってからの一番大きな出来事'],
+    ['人生の転機', '一番つらかった・悔しかった経験と、どう乗りこえたか'],
+    ['ガクチカ', '学生時代に力を入れたこと（候補を全部）'],
+    ['ガクチカ', 'その中で、目標や課題は何だった？'],
+    ['ガクチカ', '自分で考えて動いたこと（工夫）は？'],
+    ['ガクチカ', '結果（できれば数字）と学んだこと'],
+    ['強み・弱み', '強みと、それが出た具体的な場面'],
+    ['強み・弱み', '弱みと、どう付き合っているか'],
+    ['強み・弱み', '周りの人からよく言われること'],
+    ['価値観', '仕事で一番大事にしたいこと（裁量・年収・人脈・海外・安定・社会への影響・生活）の順番'],
+    ['価値観', 'どんな時に一番やる気が出る？'],
+    ['価値観', '10年後、どんな人になっていたい？'],
+    ['志望', '今気になっている業界とその理由'],
+    ['志望', 'なぜ若手から裁量がほしいのか']
+  ].map(function (r, i) { return {id: 's' + ('0' + (i + 1)).slice(-2), group: r[0], q: r[1], a: ''}; }),
+  es: [],
+  iv: [
+    '1分で自己紹介をしてください',
+    '学生時代に力を入れたことは何ですか',
+    'あなたの強みは何ですか。それを示す経験は',
+    'あなたの弱みは何ですか',
+    'これまでで一番の挫折経験と、どう乗りこえたかを教えてください',
+    'チームの中でどんな役割を担うことが多いですか',
+    'なぜこの業界を志望するのですか',
+    'なぜ当社なのですか（同業他社ではなく）',
+    '10年後、どんな仕事をしていたいですか',
+    '最近気になったニュースと、あなたの考えを教えてください',
+    '他社の選考状況を教えてください',
+    '最後に、何か質問はありますか（逆質問）',
+    'Please tell me about yourself in one minute.',
+    'ケース：国内のカフェの市場規模はどれくらいですか（考え方を説明してください）',
+    'ケース：あるカフェチェーンの売上を3年で2倍にするには'
+  ].map(function (q, i) { return {id: 'q' + ('0' + (i + 1)).slice(-2), q: q, a: '', feedback: ''}; }),
+  logs: []
 };
 
 if (typeof module !== 'undefined') {
-  module.exports = {SK_STATUSES: SK_STATUSES, SK_COLS: SK_COLS, SK_HEADERS: SK_HEADERS, SK_SEED: SK_SEED,
-    skDate: skDate, skBool: skBool, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
-    skMail: skMail, skApply: skApply, skHandle: skHandle};
+  module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_SEED: SK_SEED,
+    skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
+    skMail: skMail, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
+    skIvPrompt: skIvPrompt, skSelfSummary: skSelfSummary};
 }
