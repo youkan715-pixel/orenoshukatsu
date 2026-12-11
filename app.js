@@ -126,13 +126,20 @@ function deadlineCard(d, today) {
   var seg = h('div', {class: 'seg', role: 'group', 'aria-label': '状態'}, [['', 'まだ'], ['応募済', '応募済'], ['見送り', '見送り']].map(function (s) {
     return h('button', {type: 'button', 'aria-pressed': String(d.status === s[0]), onclick: function () { change({type: 'set', kind: 'deadlines', id: d.id, fields: {status: s[0]}}); }}, s[1]);
   }));
-  var more = d.about || d.growth ? fold('dl:' + d.id, 'どんなもの・何につながる？', [
+  var safeUrl = /^https:\/\//.test(d.url || '') ? d.url : '';
+  var more = d.about || d.growth || d.apply || safeUrl || d.place ? fold('dl:' + d.id, '中身・申し込み方・場所', [
     d.about ? h('div', {class: 'para'}, [h('b', {}, 'どんなもの'), h('p', {}, d.about)]) : null,
-    d.growth ? h('div', {class: 'para'}, [h('b', {}, '成長・就活へのつながり'), h('p', {}, d.growth)]) : null
+    d.growth ? h('div', {class: 'para'}, [h('b', {}, '成長・就活へのつながり'), h('p', {}, d.growth)]) : null,
+    d.place ? h('div', {class: 'para'}, [h('b', {}, '開催場所'), h('p', {}, d.place)]) : null,
+    d.apply ? h('div', {class: 'para'}, [h('b', {}, '申し込みの手順'), h('p', {}, d.apply)]) : null,
+    safeUrl ? h('a', {class: 'apply-link', href: safeUrl, target: '_blank', rel: 'noopener'}, '申込ページを開く ↗') : null
   ], 'fold more') : null;
+  var placeTag = skPlaceKind(d.place).map(function (k) {
+    return h('span', {class: 'tag place' + (k === 'tokyo' ? ' far' : ' ok')}, {online: 'オンライン', osaka: '大阪', tokyo: '東京'}[k]);
+  });
   return h('li', {class: 'card' + (d.important ? ' imp' : '') + (d.status ? ' done' : '')}, [
     h('div', {class: 'date'}, [h('span', {class: 'md'}, md(d.date)), h('span', {class: 'left' + (n > 7 || d.status ? ' far' : '')}, d.status ? '' : leftLabel(n))]),
-    h('div', {class: 'co'}, [d.important ? h('span', {class: 'tag'}, '重要') : null, d.status ? h('span', {class: 'tag ok'}, d.status) : null, d.company]),
+    h('div', {class: 'co'}, [d.important ? h('span', {class: 'tag'}, '重要') : null, d.status ? h('span', {class: 'tag ok'}, d.status) : null].concat(placeTag, [d.company])),
     h('div', {class: 'what'}, d.what),
     d.memo ? h('div', {class: 'memo'}, d.memo) : h('div'),
     more ? h('div', {class: 'full'}, more) : null,

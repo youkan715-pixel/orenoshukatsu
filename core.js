@@ -7,8 +7,8 @@ var SK_ES_STATUSES = ['下書き', '提出済'];
 
 // シートの列の並び（1行目は見出し）。シート名も持つ。
 var SK_KINDS = {
-  deadlines: {sheet: '締切', cols: ['id', 'date', 'company', 'what', 'memo', 'important', 'status', 'about', 'growth'],
-    head: ['ID', '締切日', '会社', '内容', 'メモ', '重要', '状態（空=まだ／応募済／見送り）', 'どんなもの', '成長・就活へのつながり'], dateCol: 'B'},
+  deadlines: {sheet: '締切', cols: ['id', 'date', 'company', 'what', 'memo', 'important', 'status', 'about', 'growth', 'apply', 'url', 'place'],
+    head: ['ID', '締切日', '会社', '内容', 'メモ', '重要', '状態（空=まだ／応募済／見送り）', 'どんなもの', '成長・就活へのつながり', '申し込みの手順', '申込ページ', '開催場所'], dateCol: 'B'},
   todos: {sheet: 'やること', cols: ['id', 'text', 'due', 'done'], head: ['ID', 'やること', '期限', '済'], dateCol: 'C'},
   preds: {sheet: '予測', cols: ['when', 'company', 'what', 'industry'], head: ['時期', '業界・会社', '内容', '業界']},
   self: {sheet: '自己分析', cols: ['id', 'group', 'q', 'a'], head: ['ID', '分類', '問い', '答え']},
@@ -100,6 +100,15 @@ function skRow(kind, o) {
     if (c === 'done') return v ? '済' : '';
     return v === undefined || v === null ? '' : v;
   });
+}
+
+// 開催場所から、どこで参加するのかを拾う（大阪に住んでいる本人が行けるかを見るため）。online・osaka・tokyo の並び。
+function skPlaceKind(place) {
+  var p = skStr(place), out = [];
+  if (/オンライン|online|ウェビナー|Webinar/i.test(p)) out.push('online');
+  if (/大阪|関西|梅田|京都|神戸/.test(p)) out.push('osaka');
+  if (/東京|渋谷|新宿|品川|目黒|浅草橋|丸の内|六本木|港区|千代田/.test(p)) out.push('tokyo');
+  return out;
 }
 
 function skDays(fromYmd, toYmd) {
@@ -452,6 +461,6 @@ var SK_SEED = {
 if (typeof module !== 'undefined') {
   module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_SEED: SK_SEED,
     skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
-    skMail: skMail, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
+    skMail: skMail, skPlaceKind: skPlaceKind, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
     skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};
 }
