@@ -9,6 +9,20 @@ var TABS = ['dead', 'todo', 'self', 'es', 'iv', 'prac', 'info'];
 var AI_ERRORS = {nokey: 'AI のキーがまだ入っていません（Apps Script の ANTHROPIC_API_KEY）', offline: '電波がつながっていません',
                  empty: '先に本文を書いてください', key: '合言葉が違います', ai: 'AI が答えられませんでした。少しおいてもう一度'};
 
+// 業界の絞り込み。全ページ共通で、端末に覚えておく。知らない業界なら「すべて」に戻す。
+var IND_STORE = 'shukatsu-v1:ind';
+ui.ind = (function () { var v = ''; try { v = localStorage.getItem(IND_STORE) || ''; } catch (e) {}
+  return INDUSTRIES.some(function (i) { return i.key === v; }) ? v : ''; })();
+
+function indChips() {
+  return h('div', {class: 'chips scroll', role: 'group', 'aria-label': '業界'}, [['', 'すべて']].concat(INDUSTRIES.map(function (i) { return [i.key, i.key]; })).map(function (o) {
+    return h('button', {class: 'chip', type: 'button', 'aria-pressed': String(ui.ind === o[0]), onclick: function () {
+      ui.ind = o[0]; try { localStorage.setItem(IND_STORE, o[0]); } catch (e) {} render(true);
+    }}, o[1]);
+  }));
+}
+function indEmpty(what) { return h('p', {class: 'note'}, ui.ind ? '「' + ui.ind + '」の' + what + 'はまだありません。' : 'まだありません。'); }
+
 function todayYmd() { return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10); }
 function md(ymd) { var p = ymd.split('-'); return Number(p[1]) + '/' + Number(p[2]); }
 function leftLabel(n) { return n === 0 ? '今日' : n === 1 ? '明日' : n > 0 ? 'あと' + n + '日' : n + '日'; }
@@ -151,7 +165,8 @@ function addDeadlineForm() {
 function renderDead(data, root) {
   var t = todayYmd();
   var open = [], done = [], past = [];
-  data.deadlines.slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }).forEach(function (d) {
+  root.appendChild(indChips());
+  skByInd(data, 'deadlines', ui.ind).slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }).forEach(function (d) {
     if (d.status) done.push(d); else if (skDays(t, d.date) < 0) past.push(d); else open.push(d);
   });
   var soon = open.filter(function (d) { return skDays(t, d.date) <= 7; });
@@ -167,7 +182,7 @@ function renderDead(data, root) {
   var shown = lists[ui.filter];
   if (ui.filter === 'past' || ui.filter === 'done') shown = shown.slice().reverse();
   root.appendChild(shown.length ? h('ul', {class: 'list'}, shown.map(function (d) { return deadlineCard(d, t); }))
-    : h('p', {class: 'note'}, ui.filter === 'open' ? 'これからの締切はありません。下から足せます。' : 'ありません。'));
+    : ui.ind ? indEmpty(ui.filter === 'open' ? 'これからの締切' : '締切') : h('p', {class: 'note'}, ui.filter === 'open' ? 'これからの締切はありません。下から足せます。' : 'ありません。'));
   root.appendChild(addDeadlineForm());
 }
 
@@ -252,8 +267,9 @@ function esCard(es) {
 
 function renderEs(data, root) {
   root.appendChild(h('p', {class: 'note'}, 'ES の下書きをためる場所です。同じ設問（ガクチカ・自己PR・志望動機）は使い回せるので、まず「練習」の会社名で書いてみるのもおすすめです。'));
-  var list = (data.es || []).slice().reverse();
-  root.appendChild(list.length ? h('ul', {class: 'list'}, list.map(esCard)) : h('p', {class: 'note'}, 'まだありません。下から足せます。'));
+  root.appendChild(indChips());
+  var list = skByInd(data, 'es', ui.ind).slice().reverse();
+  root.appendChild(list.length ? h('ul', {class: 'list'}, list.map(esCard)) : ui.ind ? indEmpty('ES') : h('p', {class: 'note'}, 'まだありません。下から足せます。'));
   var form = h('form', {class: 'f', onsubmit: function (e) {
     e.preventDefault();
     var f = e.target, id = store.newId('e');
@@ -295,7 +311,8 @@ function renderIv(data, root) {
     return;
   }
   root.appendChild(h('p', {class: 'note'}, '本番の面接やインターンの選考のあとに、聞かれたことと反省を残します。次の面接の前に見返すと、同じ失敗をしにくくなります。'));
-  var logs = (data.logs || []).slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+  root.appendChild(indChips());
+  var logs = skByInd(data, 'logs', ui.ind).slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; });
   root.appendChild(logs.length ? h('ul', {class: 'list'}, logs.map(function (l) {
     return h('li', {class: 'escard'}, fold('log:' + l.id, [l.date ? h('span', {class: 'mono'}, md(l.date) + ' ') : null, l.company || '会社未記入'], [
       h('div', {class: 'para'}, [h('b', {}, '聞かれたこと'), h('p', {}, l.asked || '—')]),
@@ -303,7 +320,7 @@ function renderIv(data, root) {
       h('div', {class: 'para'}, [h('b', {}, '反省・次に直すこと'), h('p', {}, l.reflect || '—')]),
       h('div', {class: 'actions'}, [delButton('logs', l.id)])
     ], 'fold es'));
-  })) : h('p', {class: 'note'}, 'まだありません。'));
+  })) : indEmpty('面接の記録'));
   var form2 = h('form', {class: 'f', onsubmit: function (e) {
     e.preventDefault();
     var f = e.target;
@@ -512,6 +529,8 @@ function renderCases(data, root) {
 // 締切のカードから、その会社の企業ノートを開く。
 function openNote(id) {
   ui.tab = 'info'; ui.infoTab = 'note'; ui.open['note:' + id] = true;
+  var n = ((store.data() || {}).notes || []).filter(function (x) { return x.id === id; })[0];
+  if (ui.ind && n && n.industry !== ui.ind) { ui.ind = ''; try { localStorage.setItem(IND_STORE, ''); } catch (e) {} }
   history.replaceState(null, '', '#info');
   render(true);
   var el = document.getElementById('note-' + id);
@@ -530,19 +549,22 @@ function noteBody(n) {
 }
 
 function renderInfo(data, root) {
-  root.appendChild(chips('情報', ui.infoTab, [['note', '企業ノート'], ['pred', '予測'], ['road', '道のり'], ['ind', '業界']], function (k) { ui.infoTab = k; render(true); }));
+  root.appendChild(chips('情報', ui.infoTab, [['note', '企業ノート'], ['ind', '業界と対策'], ['pred', '予測'], ['road', '道のり']], function (k) { ui.infoTab = k; render(true); }));
   if (ui.infoTab === 'note') {
-    var notes = skNotesOrder(data);
-    root.appendChild(h('p', {class: 'note'}, notes.length ? '締切の近い会社から並べています。新しい会社は、毎週日曜の締切集めのついでに Claude が調べて足します。' : 'まだノートがありません。Claude が調べて書き込むと、ここに出ます。'));
+    root.appendChild(indChips());
+    var notes = skNotesOrder({notes: skByInd(data, 'notes', ui.ind), deadlines: data.deadlines});
+    root.appendChild(h('p', {class: 'note'}, notes.length ? '締切の近い会社から並べています。新しい会社は、毎週日曜の締切集めのついでに Claude が調べて足します。' : ui.ind ? '「' + ui.ind + '」の企業ノートはまだありません。' : 'まだノートがありません。Claude が調べて書き込むと、ここに出ます。'));
     root.appendChild(h('div', {class: 'list'}, notes.map(function (x) {
       var n = x.note;
-      return h('div', {id: 'note-' + n.id}, fold('note:' + n.id, [h('b', {}, n.company), x.next ? h('span', {class: 'tag'}, '締切 ' + md(x.next)) : null], noteBody(n), 'fold group'));
+      return h('div', {id: 'note-' + n.id}, fold('note:' + n.id, [h('b', {}, n.company), n.industry && !ui.ind ? h('span', {class: 'tag'}, n.industry) : null, x.next ? h('span', {class: 'tag'}, '締切 ' + md(x.next)) : null], noteBody(n), 'fold group'));
     })));
   } else if (ui.infoTab === 'pred') {
+    root.appendChild(indChips());
+    var preds = skByInd(data, 'preds', ui.ind);
     root.appendChild(h('p', {class: 'note'}, '28卒の実績を1年ずらした予測です。応募前に各社の採用ページで確かめてください。'));
-    root.appendChild(h('ul', {class: 'list'}, (data.preds || []).map(function (p) {
+    root.appendChild(preds.length ? h('ul', {class: 'list'}, preds.map(function (p) {
       return h('li', {class: 'pred'}, [h('span', {class: 'when'}, p.when), h('b', {}, p.company), h('span', {}, p.what)]);
-    })));
+    })) : indEmpty('予測'));
   } else if (ui.infoTab === 'road') {
     root.appendChild(h('div', {class: 'list'}, ROADMAP.map(function (r) {
       return h('section', {class: 'phase' + (r.peak ? ' peak' : '')}, [h('span', {class: 'when'}, r.when),
@@ -550,13 +572,32 @@ function renderInfo(data, root) {
         h('ul', {}, r.items.map(function (i) { return h('li', {}, i); }))]);
     })));
   } else {
-    var st = function (n) { return '★'.repeat(n) + '☆'.repeat(3 - n); };
-    root.appendChild(h('p', {class: 'note'}, '星は若手のうちの評価（主観、3つが最高）。時期の早い順に、外資メーカー・ベンチャー（今）→ コンサル（1〜3月）→ 外銀（3〜6月）→ 商社（5〜6月）。'));
-    root.appendChild(h('div', {class: 'list'}, INDUSTRIES.map(function (x) {
-      return h('section', {class: 'ind'}, [h('span', {class: 'name'}, x.name), h('span', {class: 'meta'}, '最初の山：' + x.first + '　' + x.how),
-        h('div', {class: 'stars'}, [['人脈', 0], ['お金', 1], ['裁量', 2]].map(function (p) { return h('span', {}, [p[0] + ' ', h('b', {}, st(x.s[p[1]]))]); }))]);
-    })));
+    renderIndustries(data, root);
   }
+}
+
+// 業界と対策。業界ごとに 対策・その業界の会社・近い締切。選んでいる業界は開いておく。
+function renderIndustries(data, root) {
+  var t = todayYmd(), st = function (n) { return '★'.repeat(n) + '☆'.repeat(3 - n); };
+  root.appendChild(h('p', {class: 'note'}, '星は若手のうちの評価（主観、3つが最高）。対策は一般的な傾向なので、会社ごとの違いは企業ノートで確かめてください。'));
+  root.appendChild(h('div', {class: 'list'}, INDUSTRIES.map(function (x) {
+    var notes = skByInd(data, 'notes', x.key);
+    var dls = skByInd(data, 'deadlines', x.key).filter(function (d) { return !d.status && skDays(t, d.date) >= 0; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : 1; }).slice(0, 3);
+    var part = function (title, text) { return h('div', {class: 'para'}, [h('b', {}, title), h('p', {}, text)]); };
+    var key = 'ind:' + x.key;
+    if (ui.ind === x.key && ui.open[key] === undefined) ui.open[key] = true;
+    return fold(key, [h('span', {class: 'name'}, x.name), h('span', {class: 'meta'}, ' ' + notes.length + '社')], [
+      h('div', {class: 'stars'}, [['人脈', 0], ['お金', 1], ['裁量', 2]].map(function (p) { return h('span', {}, [p[0] + ' ', h('b', {}, st(x.s[p[1]]))]); })),
+      part('最初の山', x.first + '（' + x.how + '）'), part('Webテスト', x.test), part('面接', x.interview), part('今やること', x.now),
+      h('div', {class: 'para'}, [h('b', {}, '会社（企業ノート）'), notes.length ? h('div', {class: 'chips'}, notes.map(function (n) {
+        return h('button', {class: 'chip', type: 'button', onclick: function () { openNote(n.id); }}, n.company);
+      })) : h('p', {}, 'まだありません。')]),
+      h('div', {class: 'para'}, [h('b', {}, '近い締切'), dls.length ? h('ul', {class: 'src'}, dls.map(function (d) {
+        return h('li', {}, md(d.date) + '　' + d.company + '　' + d.what);
+      })) : h('p', {}, '今はありません。')])
+    ], 'fold group');
+  })));
 }
 
 // ---------- 設定 ----------

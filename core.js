@@ -10,7 +10,7 @@ var SK_KINDS = {
   deadlines: {sheet: '締切', cols: ['id', 'date', 'company', 'what', 'memo', 'important', 'status', 'about', 'growth'],
     head: ['ID', '締切日', '会社', '内容', 'メモ', '重要', '状態（空=まだ／応募済／見送り）', 'どんなもの', '成長・就活へのつながり'], dateCol: 'B'},
   todos: {sheet: 'やること', cols: ['id', 'text', 'due', 'done'], head: ['ID', 'やること', '期限', '済'], dateCol: 'C'},
-  preds: {sheet: '予測', cols: ['when', 'company', 'what'], head: ['時期', '業界・会社', '内容']},
+  preds: {sheet: '予測', cols: ['when', 'company', 'what', 'industry'], head: ['時期', '業界・会社', '内容', '業界']},
   self: {sheet: '自己分析', cols: ['id', 'group', 'q', 'a'], head: ['ID', '分類', '問い', '答え']},
   es: {sheet: 'ES', cols: ['id', 'company', 'question', 'limit', 'text', 'status', 'feedback'],
     head: ['ID', '会社', '設問', '字数', '本文', '状態（下書き／提出済）', 'AIの添削']},
@@ -21,8 +21,8 @@ var SK_KINDS = {
   drill: {sheet: 'Webテスト記録', cols: ['id', 'date', 'type', 'correct', 'total', 'seconds'],
     head: ['ID', '日付', '種類', '正解', '問題数', 'かかった秒'], dateCol: 'B'},
   // Claude が Web で調べて書く（画面からは読むだけ）。会社は締切シートの「会社」と同じ書き方。
-  notes: {sheet: '企業ノート', cols: ['id', 'company', 'updated', 'business', 'culture', 'selection', 'questions', 'fit', 'sources'],
-    head: ['ID', '会社', '調べた日', '何をしている会社か', '社風・働き方', '選考の流れ', 'よく聞かれる質問', '自分とのつながり', '出典（1行に1つ）'], dateCol: 'C'}
+  notes: {sheet: '企業ノート', cols: ['id', 'company', 'updated', 'business', 'culture', 'selection', 'questions', 'fit', 'sources', 'industry'],
+    head: ['ID', '会社', '調べた日', '何をしている会社か', '社風・働き方', '選考の流れ', 'よく聞かれる質問', '自分とのつながり', '出典（1行に1つ）', '業界'], dateCol: 'C'}
 };
 // 画面から書きかえてよい列。
 var SK_EDITABLE = {
@@ -199,6 +199,23 @@ function skNoteOf(data, company) {
   return null;
 }
 
+// 業界。会社の業界は企業ノートの「業界」列だけが持つ（締切・ES・面接記録は会社名で引く）。
+function skIndOf(data, company) { var n = skNoteOf(data, company); return n ? skStr(n.industry) : ''; }
+
+// 「外銀、戦略コンサル」のような複数の業界を一覧にする。
+function skInds(s) { return skStr(s).split(/[、,]/).map(skStr).filter(function (x) { return x; }); }
+
+// その種類の項目を業界で絞る。ind が空ならすべて。
+function skByInd(data, kind, ind) {
+  var list = data[kind] || [];
+  if (!ind) return list;
+  return list.filter(function (x) {
+    if (kind === 'preds') return skInds(x.industry).indexOf(ind) >= 0;
+    if (kind === 'notes') return skStr(x.industry) === ind;
+    return skIndOf(data, x.company) === ind;
+  });
+}
+
 // 企業ノートを、まだ終わっていない締切の近い順に並べる。締切の無い会社は後ろに名前順。
 function skNotesOrder(data) {
   var next = {};
@@ -344,23 +361,23 @@ var SK_SEED = {
     ['t07', '自己分析の「基本」を埋める（学部・英語・得意不得意）', '']
   ].map(function (r) { return {id: r[0], text: r[1], due: r[2], done: false}; }),
   preds: [
-    ['2027年1月〜', '戦略コンサル（BCG ほか）', '29卒向け募集が出始める'],
-    ['2027年2〜3月', 'Big4・総合コンサル', '募集の山（3月）'],
-    ['2027年3月〜', '外銀（GS・MS・JPM ほか）', 'サマージョブ募集開始'],
-    ['2027年4月', '外資メーカー（P&G・ユニリーバ ほか）', '募集の山'],
-    ['2027年4〜5月', '外資IT（Google・Amazon・MS）', '職種により5月上旬に終了'],
-    ['2027年3〜6月', '外銀', 'サマー ES（28卒のGSは6/18）'],
-    ['2027年5〜7月', 'MBB・A.T.カーニー', 'サマー ES'],
-    ['2027年5月中旬', '伊藤忠・三菱商事', '夏インターン締切'],
-    ['2027年5月下旬', '住友商事・丸紅・野村・大和', '夏インターン締切'],
-    ['2027年6月上旬', 'メガバンク3行', '夏インターン締切'],
-    ['2027年6月中旬', '三井不動産・三菱地所・トヨタ', '夏インターン締切'],
-    ['2027年7月', 'NTTデータ・日立・電通・博報堂', '夏インターン締切'],
-    ['2027年9〜10月', '外銀・戦略コンサル', 'サマー経由の内定'],
-    ['2027年10月〜', '総合商社', '秋冬インターン（2〜3割が内定）'],
-    ['2027年12月〜', '三井物産', 'インターン第1クール締切（参加しないと入社不可）'],
-    ['2028年3〜6月', '日系大手・商社', '本選考']
-  ].map(function (r) { return {when: r[0], company: r[1], what: r[2]}; }),
+    ['2027年1月〜', '戦略コンサル（BCG ほか）', '29卒向け募集が出始める', '戦略コンサル'],
+    ['2027年2〜3月', 'Big4・総合コンサル', '募集の山（3月）', '総合コンサル'],
+    ['2027年3月〜', '外銀（GS・MS・JPM ほか）', 'サマージョブ募集開始', '外銀'],
+    ['2027年4月', '外資メーカー（P&G・ユニリーバ ほか）', '募集の山', '外資メーカー'],
+    ['2027年4〜5月', '外資IT（Google・Amazon・MS）', '職種により5月上旬に終了', '外資IT'],
+    ['2027年3〜6月', '外銀', 'サマー ES（28卒のGSは6/18）', '外銀'],
+    ['2027年5〜7月', 'MBB・A.T.カーニー', 'サマー ES', '戦略コンサル'],
+    ['2027年5月中旬', '伊藤忠・三菱商事', '夏インターン締切', '商社'],
+    ['2027年5月下旬', '住友商事・丸紅・野村・大和', '夏インターン締切', '商社、証券・銀行'],
+    ['2027年6月上旬', 'メガバンク3行', '夏インターン締切', '証券・銀行'],
+    ['2027年6月中旬', '三井不動産・三菱地所・トヨタ', '夏インターン締切', 'デベ・広告、日系メーカー・IT'],
+    ['2027年7月', 'NTTデータ・日立・電通・博報堂', '夏インターン締切', '日系メーカー・IT、デベ・広告'],
+    ['2027年9〜10月', '外銀・戦略コンサル', 'サマー経由の内定', '外銀、戦略コンサル'],
+    ['2027年10月〜', '総合商社', '秋冬インターン（2〜3割が内定）', '商社'],
+    ['2027年12月〜', '三井物産', 'インターン第1クール締切（参加しないと入社不可）', '商社'],
+    ['2028年3〜6月', '日系大手・商社', '本選考', '日系メーカー・IT、商社']
+  ].map(function (r) { return {when: r[0], company: r[1], what: r[2], industry: r[3]}; }),
   self: [
     ['基本', '大学・学部・学科'],
     ['基本', '英語力（TOEIC の点、話せるか）'],
@@ -436,5 +453,5 @@ if (typeof module !== 'undefined') {
   module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_SEED: SK_SEED,
     skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
     skMail: skMail, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
-    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder};
+    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};
 }
