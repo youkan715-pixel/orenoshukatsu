@@ -1,6 +1,6 @@
 {
-  "name": "就活ボード",
-  "short_name": "就活ボード",
+  "name": "俺の就活",
+  "short_name": "俺の就活",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
