@@ -280,6 +280,78 @@ function skCasePrompt(c) {
     '【良い答えの骨組み】模範の分け方と流れを箇条で（数字の例つき）\n【次に面接官が聞くこと】2つ';
 }
 
+
+// ---------- ページごとのチャット ----------
+// そのページの中身を短くまとめて AI に渡し、会話で質問に答えてもらう。会話の記録は端末の中だけに持つ。
+
+var SK_CHAT_PAGES = {dead: '締切', todo: 'やること', self: '自己分析', es: 'ES', iv: '面接', prac: '練習（Webテスト・ケース）', info: '情報（企業ノート・業界・予測）'};
+
+function skCut(s, n) { s = skStr(s); return s.length > n ? s.slice(0, n) + '…' : s; }
+
+// ページの中身のまとめ（AI に渡す）。長くなりすぎないように切る。
+function skChatContext(page, data, today) {
+  var L = [];
+  var up = (data.deadlines || []).filter(function (d) { return d.date && skDays(today, d.date) >= -7; })
+    .sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+  if (page === 'dead' || page === 'todo') {
+    L.push('【締切（近い順）】');
+    up.slice(0, 30).forEach(function (d) {
+      L.push('・' + d.date + '（' + (skDays(today, d.date) < 0 ? '過ぎた' : 'あと' + skDays(today, d.date) + '日') + '）' + d.company + '：' + d.what +
+        (d.status ? '［' + d.status + '］' : '［まだ］') + (d.place ? '／場所：' + skCut(d.place, 60) : '') + (d.apply ? '／申込：' + skCut(d.apply.replace(/\n/g, ' '), 120) : ''));
+    });
+  }
+  if (page === 'todo' || page === 'dead') {
+    L.push('【やること】');
+    (data.todos || []).forEach(function (t) { L.push('・' + (t.done ? '［済］' : '［まだ］') + t.text + (t.due ? '（' + t.due + 'まで）' : '')); });
+  }
+  if (page === 'es') {
+    L.push('【ES の下書き】');
+    (data.es || []).forEach(function (e) { L.push('・' + (e.company || '会社未記入') + '／' + (e.question || '設問未記入') + (e.limit ? '（' + e.limit + '字）' : '') + '［' + e.status + '］\n  本文：' + skCut(e.text, 600)); });
+  }
+  if (page === 'iv') {
+    L.push('【面接練習の答え】');
+    (data.iv || []).filter(function (q) { return q.a; }).forEach(function (q) { L.push('・Q ' + q.q + '\n  A ' + skCut(q.a, 400)); });
+    L.push('【本番の面接記録】');
+    (data.logs || []).forEach(function (l) { L.push('・' + l.date + ' ' + l.company + '：聞かれた「' + skCut(l.asked, 150) + '」反省「' + skCut(l.reflect, 150) + '」'); });
+  }
+  if (page === 'prac') {
+    L.push('【Webテストの記録（新しい順）】');
+    (data.drill || []).slice(-15).reverse().forEach(function (x) { L.push('・' + x.date + ' ' + x.type + ' ' + x.correct + '/' + x.total + '（' + x.seconds + '秒）'); });
+    L.push('【ケース・フェルミの答え】');
+    (data.cases || []).filter(function (c) { return c.a; }).forEach(function (c) { L.push('・' + c.type + '：' + c.q + '\n  答え：' + skCut(c.a, 300)); });
+  }
+  if (page === 'info') {
+    L.push('【企業ノート（会社・業界・事業）】');
+    (data.notes || []).forEach(function (n) { L.push('・' + n.company + '［' + (n.industry || '') + '］' + skCut(n.business, 120)); });
+    L.push('【29卒の時期の予測】');
+    (data.preds || []).forEach(function (p) { L.push('・' + p.when + ' ' + p.company + '：' + p.what); });
+    L.push('【近い締切】');
+    up.slice(0, 10).forEach(function (d) { L.push('・' + d.date + ' ' + d.company + '：' + d.what); });
+  }
+  var self = skSelfSummary(data);
+  if (self && page !== 'self') L.push('【本人の自己分析メモ（抜粋）】\n' + skCut(self, 1500));
+  if (page === 'self') { L.push('【自己分析の問いと答え】'); (data.self || []).forEach(function (s) { L.push('・［' + s.group + '］' + s.q + ' → ' + (s.a || '（まだ）')); }); }
+  return skCut(L.join('\n'), 9000);
+}
+
+function skChatSystem(page, data, today) {
+  return SK_AI_SYSTEM + '\n今日は ' + today + '。本人は大阪に住んでいる。いまアプリの「' + (SK_CHAT_PAGES[page] || page) + '」のページを見ながら質問している。' +
+    '会話なので、ふつうは5〜10行ほどで短く答え、必要なときだけ箇条書きにする。下のアプリの中身に無い事実（締切日・選考の細部など）は作らず、分からないときは「募集ページで確かめて」と言う。\n\n' +
+    '--- アプリの中身 ---\n' + skChatContext(page, data, today);
+}
+
+// 会話の形を確かめる（user から始まって交互、最後は user、長すぎない）。
+function skChatMessages(list) {
+  if (!Array.isArray(list) || !list.length || list.length > 20) return null;
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i] || {}, role = i % 2 === 0 ? 'user' : 'assistant', text = skStr(m.content);
+    if (m.role !== role || !text || text.length > 4000) return null;
+    out.push({role: role, content: text});
+  }
+  return out[out.length - 1].role === 'user' ? out : null;
+}
+
 // 受け付け口。deps は読み書きの道具（GAS ならシート、見本サーバーならメモリ）。
 //   deps.secret: 合言葉 / deps.read(): 全部の中身 / deps.write(op, data): 変更を保存
 //   deps.ai(system, prompt): AI の答え（文字）。キーが無ければ例外 'nokey'
@@ -307,6 +379,13 @@ function skHandle(req, deps) {
     item.feedback = text;
     deps.write({type: 'feedback', kind: kind, id: item.id}, d);
     return {ok: true, feedback: text};
+  }
+  if (req.action === 'chat') {
+    var msgs = skChatMessages(req.messages);
+    if (!msgs || !SK_CHAT_PAGES[req.page]) return {ok: false, error: 'bad'};
+    var today = skStr(req.today) && skDate(req.today) ? skDate(req.today) : new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+    try { return {ok: true, reply: deps.ai(skChatSystem(req.page, deps.read(), today), msgs)}; }
+    catch (e2) { return {ok: false, error: String(e2 && e2.message || e2) === 'nokey' ? 'nokey' : 'ai'}; }
   }
   return {ok: false, error: 'action'};
 }
@@ -462,5 +541,5 @@ if (typeof module !== 'undefined') {
   module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_SEED: SK_SEED,
     skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
     skMail: skMail, skPlaceKind: skPlaceKind, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
-    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};
+    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skChatContext: skChatContext, skChatSystem: skChatSystem, skChatMessages: skChatMessages, SK_CHAT_PAGES: SK_CHAT_PAGES, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};
 }

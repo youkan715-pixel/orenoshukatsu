@@ -630,6 +630,60 @@ function renderSettings(root) {
   if (store.config()) root.appendChild(h('button', {class: 'chip', type: 'button', onclick: function () { ui.settings = false; render(true); }}, '戻る'));
 }
 
+// ---------- ページごとのチャット（各ページの一番上） ----------
+// 会話はこの端末にだけ残す（ページごと・最大20件）。AI にはそのページの中身のまとめも一緒に渡る。
+
+var CHAT_HINTS = {
+  dead: '例：今週どれから申し込めばいい？／大阪から行けるのはどれ？',
+  todo: '例：今日やることを3つに絞って',
+  self: '例：ガクチカに使えそうな経験はどれ？',
+  es: '例：この ES の書き出しをもっと強くするには？',
+  iv: '例：「なぜ外資？」にどう答えるといい？',
+  prac: '例：計数の正答率を上げるには何から？',
+  info: '例：商社と戦略コンサル、自分に合うのはどっち？'
+};
+
+function chatKey(page) { return 'shukatsu-v1:chat:' + page; }
+function chatLoad(page) { try { return JSON.parse(localStorage.getItem(chatKey(page))) || []; } catch (e) { return []; } }
+function chatSave(page, list) { try { localStorage.setItem(chatKey(page), JSON.stringify(list.slice(-20))); } catch (e) {} }
+
+async function chatSend(page, text) {
+  var list = chatLoad(page).concat([{role: 'user', content: text}]);
+  while (list.length > 20 || (list.length && list[0].role !== 'user')) list.shift();
+  chatSave(page, list);
+  ui.chatBusy = page; ui.chatErr = ''; render(true);
+  var r = await store.chat(page, list, todayYmd());
+  ui.chatBusy = null;
+  if (r.error) {
+    ui.chatErr = AI_ERRORS[r.error] || AI_ERRORS.ai;
+    chatSave(page, list.slice(0, -1)); ui.chatDraft = text;
+  } else {
+    chatSave(page, list.concat([{role: 'assistant', content: r.reply}]));
+    ui.chatDraft = '';
+  }
+  ui.open['chat:' + page] = true;
+  render(true);
+}
+
+function chatBox(page) {
+  var list = chatLoad(page), busy = ui.chatBusy === page;
+  var log = list.map(function (m) { return h('div', {class: 'msg ' + m.role}, m.content); });
+  if (busy) log.push(h('div', {class: 'msg assistant thinking'}, '考えています…'));
+  var input = h('textarea', {id: 'chat-' + page, rows: 2, placeholder: CHAT_HINTS[page] || '質問を書く', value: ui.chatDraft || '',
+    oninput: function (e) { ui.chatDraft = e.target.value; }});
+  var form = h('form', {class: 'chat-form', onsubmit: function (e) {
+    e.preventDefault();
+    var t = input.value.trim();
+    if (!t || busy) return;
+    input.blur();
+    chatSend(page, t);
+  }}, [input, h('button', {class: 'primary', type: 'submit', disabled: busy}, '送る')]);
+  var body = [h('div', {class: 'chat-log', 'aria-live': 'polite'}, log.length ? log : [h('p', {class: 'note'}, 'このページの中身を見ながら答えます。何でも聞いてください。')]), form];
+  if (ui.chatErr) body.push(h('p', {class: 'err'}, ui.chatErr));
+  if (list.length) body.push(h('button', {class: 'chip', type: 'button', onclick: function () { chatSave(page, []); render(true); }}, '会話を消す'));
+  return fold('chat:' + page, 'AI に質問する' + (list.length ? '（' + Math.ceil(list.length / 2) + '）' : ''), body, 'fold group chat');
+}
+
 // ---------- 全体 ----------
 
 function render(force) {
@@ -648,6 +702,7 @@ function render(force) {
     return;
   }
   ['deadlines', 'todos', 'preds', 'self', 'es', 'iv', 'logs', 'cases', 'drill'].forEach(function (k) { if (!data[k]) data[k] = []; });
+  root.appendChild(chatBox(ui.tab));
   if (ui.tab === 'dead') renderDead(data, root);
   else if (ui.tab === 'todo') renderTodo(data, root);
   else if (ui.tab === 'self') renderSelf(data, root);

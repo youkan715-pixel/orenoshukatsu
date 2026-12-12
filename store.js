@@ -86,10 +86,19 @@ function createStore(env) {
     return {feedback: r.feedback};
   }
 
+  // ページごとのチャット。会話の配列を送って、AI の返事を受け取る（保存はしない）。
+  async function chat(page, messages, today) {
+    if (!config()) return {error: 'config'};
+    var r;
+    try { r = await call({action: 'chat', page: page, messages: messages, today: today}); } catch (e) { return {error: 'offline'}; }
+    if (!r || !r.ok) return {error: (r && r.error) || 'offline'};
+    return {reply: r.reply};
+  }
+
   function newId(prefix) { return prefix + env.now().toString(36) + Math.floor(env.random() * 1296).toString(36); }
 
   return {config: config, setConfig: setConfig, data: data, savedAt: savedAt, outbox: outbox,
-          refresh: refresh, flush: flush, change: change, ai: ai, newId: newId};
+          refresh: refresh, flush: flush, change: change, ai: ai, chat: chat, newId: newId};
 }
 
 if (typeof module !== 'undefined') module.exports = {createStore: createStore};
