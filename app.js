@@ -658,7 +658,7 @@ async function chatSend(page, text) {
     ui.chatErr = AI_ERRORS[r.error] || AI_ERRORS.ai;
     chatSave(page, list.slice(0, -1)); ui.chatDraft = text;
   } else {
-    chatSave(page, list.concat([{role: 'assistant', content: r.reply}]));
+    chatSave(page, list.concat([{role: 'assistant', content: r.reply, sources: r.sources || []}]));
     ui.chatDraft = '';
   }
   ui.open['chat:' + page] = true;
@@ -667,8 +667,13 @@ async function chatSend(page, text) {
 
 function chatBox(page) {
   var list = chatLoad(page), busy = ui.chatBusy === page;
-  var log = list.map(function (m) { return h('div', {class: 'msg ' + m.role}, m.content); });
-  if (busy) log.push(h('div', {class: 'msg assistant thinking'}, '考えています…'));
+  var log = list.map(function (m) {
+    var src = (m.sources || []).filter(function (x) { return /^https:\/\//.test(x.url || ''); });
+    return h('div', {class: 'msg ' + m.role}, [m.content, src.length ? h('div', {class: 'sources'}, [h('b', {}, '出典')].concat(src.map(function (x) {
+      return h('a', {href: x.url, target: '_blank', rel: 'noopener'}, x.title || x.url);
+    }))) : null]);
+  });
+  if (busy) log.push(h('div', {class: 'msg assistant thinking'}, '考えています…（ネットで調べる時は30秒ほど）'));
   var input = h('textarea', {id: 'chat-' + page, rows: 2, placeholder: CHAT_HINTS[page] || '質問を書く', value: ui.chatDraft || '',
     oninput: function (e) { ui.chatDraft = e.target.value; }});
   var form = h('form', {class: 'chat-form', onsubmit: function (e) {

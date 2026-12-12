@@ -336,8 +336,31 @@ function skChatContext(page, data, today) {
 
 function skChatSystem(page, data, today) {
   return SK_AI_SYSTEM + '\n今日は ' + today + '。本人は大阪に住んでいる。いまアプリの「' + (SK_CHAT_PAGES[page] || page) + '」のページを見ながら質問している。' +
-    '会話なので、ふつうは5〜10行ほどで短く答え、必要なときだけ箇条書きにする。下のアプリの中身に無い事実（締切日・選考の細部など）は作らず、分からないときは「募集ページで確かめて」と言う。\n\n' +
+    '会話なので、ふつうは5〜10行ほどで短く答え、必要なときだけ箇条書きにする。アプリの中身とあなたの知識で答えられることは、そのまま答える。最新の募集・締切・選考の流れ・会社の今の情報など、新しい事実が要るときだけウェブ検索を使い（多くて3回）、日本語の公式ページや就活サイトを優先する。調べても分からない事実は作らず、そう言う。\n\n' +
     '--- アプリの中身 ---\n' + skChatContext(page, data, today);
+}
+
+// AI の答えのかたまりから、文字と出典（ウェブ検索で使ったページ）を取り出す。出典は https のものだけ、重なりなし。
+function skAiReply(blocks) {
+  var text = [], seen = {}, sources = [], found = [];
+  (blocks || []).forEach(function (b) {
+    if (!b) return;
+    if (b.type === 'text') {
+      text.push(b.text || '');
+      (b.citations || []).forEach(function (c) {
+        if (c && /^https:\/\//.test(c.url || '') && !seen[c.url]) { seen[c.url] = 1; sources.push({url: c.url, title: skStr(c.title) || c.url}); }
+      });
+    } else if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
+      b.content.forEach(function (r) { if (r && /^https:\/\//.test(r.url || '')) found.push({url: r.url, title: skStr(r.title) || r.url}); });
+    }
+  });
+  // 引用が付かなかった時は、検索で見たページを最大3つ出す。
+  if (!sources.length) found.forEach(function (r) { if (!seen[r.url] && sources.length < 3) { seen[r.url] = 1; sources.push(r); } });
+  // 検索の合間に書いた途中のメモは除き、最後の検索より後の文だけを答えにする。
+  var last = -1;
+  (blocks || []).forEach(function (b, i) { if (b && b.type !== 'text') last = i; });
+  var tail = (blocks || []).slice(last + 1).filter(function (b) { return b && b.type === 'text'; }).map(function (b) { return b.text || ''; }).join('').trim();
+  return {text: tail || text.join('').trim(), sources: sources.slice(0, 6)};
 }
 
 // 会話の形を確かめる（user から始まって交互、最後は user、長すぎない）。
@@ -384,7 +407,11 @@ function skHandle(req, deps) {
     var msgs = skChatMessages(req.messages);
     if (!msgs || !SK_CHAT_PAGES[req.page]) return {ok: false, error: 'bad'};
     var today = skStr(req.today) && skDate(req.today) ? skDate(req.today) : new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
-    try { return {ok: true, reply: deps.ai(skChatSystem(req.page, deps.read(), today), msgs)}; }
+    try {
+      var r = deps.ai(skChatSystem(req.page, deps.read(), today), msgs, {web: true});
+      if (typeof r === 'string') r = {text: r, sources: []};
+      return {ok: true, reply: r.text, sources: r.sources || []};
+    }
     catch (e2) { return {ok: false, error: String(e2 && e2.message || e2) === 'nokey' ? 'nokey' : 'ai'}; }
   }
   return {ok: false, error: 'action'};
@@ -541,5 +568,5 @@ if (typeof module !== 'undefined') {
   module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_SEED: SK_SEED,
     skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
     skMail: skMail, skPlaceKind: skPlaceKind, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
-    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skChatContext: skChatContext, skChatSystem: skChatSystem, skChatMessages: skChatMessages, SK_CHAT_PAGES: SK_CHAT_PAGES, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};
+    skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skAiReply: skAiReply, skChatContext: skChatContext, skChatSystem: skChatSystem, skChatMessages: skChatMessages, SK_CHAT_PAGES: SK_CHAT_PAGES, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};
 }

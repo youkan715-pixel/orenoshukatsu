@@ -90,9 +90,10 @@ function createStore(env) {
   async function chat(page, messages, today) {
     if (!config()) return {error: 'config'};
     var r;
-    try { r = await call({action: 'chat', page: page, messages: messages, today: today}); } catch (e) { return {error: 'offline'}; }
+    try { r = await call({action: 'chat', page: page, today: today,
+      messages: messages.map(function (m) { return {role: m.role, content: m.content}; })}); } catch (e) { return {error: 'offline'}; }
     if (!r || !r.ok) return {error: (r && r.error) || 'offline'};
-    return {reply: r.reply};
+    return {reply: r.reply, sources: r.sources || []};
   }
 
   function newId(prefix) { return prefix + env.now().toString(36) + Math.floor(env.random() * 1296).toString(36); }
