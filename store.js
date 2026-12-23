@@ -96,10 +96,32 @@ function createStore(env) {
     return {reply: r.reply, sources: r.sources || []};
   }
 
+  // 追いかける面接官。c は {id, company, theme, esId, messages}。次の質問 {reply, last} か、終わりの評価 {item} が返る。
+  async function chase(c, end) {
+    if (!config()) return {error: 'config'};
+    var f = await flush();      // 直したばかりの ES で聞いてもらうため
+    if (f.error) return {error: f.error};
+    var r;
+    try { r = await call({action: end ? 'chaseEnd' : 'chase', id: c.id, company: c.company, theme: c.theme, esId: c.esId, messages: c.messages}); }
+    catch (e) { return {error: 'offline'}; }
+    if (!r || !r.ok) return {error: (r && r.error) || 'offline'};
+    if (!end) return {reply: r.reply, last: r.last};
+    var d = data();
+    if (d) {
+      d.chases = (d.chases || []).filter(function (x) { return x.id !== r.item.id; }).concat([r.item]);
+      write('data', d);
+    }
+    return {item: r.item};
+  }
+
+  // やりかけの面接。画面を閉じても続きからできるように端末に残す。
+  function chaseSaved() { return read('chase'); }
+  function chaseSave(c) { write('chase', c); }
+
   function newId(prefix) { return prefix + env.now().toString(36) + Math.floor(env.random() * 1296).toString(36); }
 
   return {config: config, setConfig: setConfig, data: data, savedAt: savedAt, outbox: outbox,
-          refresh: refresh, flush: flush, change: change, ai: ai, chat: chat, newId: newId};
+          refresh: refresh, flush: flush, change: change, ai: ai, chat: chat, chase: chase, chaseSaved: chaseSaved, chaseSave: chaseSave, newId: newId};
 }
 
 if (typeof module !== 'undefined') module.exports = {createStore: createStore};

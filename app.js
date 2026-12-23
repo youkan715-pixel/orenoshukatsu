@@ -296,8 +296,17 @@ function renderEs(data, root) {
 // ---------- 面接 ----------
 
 function renderIv(data, root) {
-  root.appendChild(chips('面接', ui.ivTab, [['practice', '書いて練習 ' + (data.iv || []).length], ['voice', '声で模擬面接'], ['logs', '本番の記録 ' + (data.logs || []).length]],
-    function (k) { ui.ivTab = k; render(true); }));
+  root.appendChild(chips('面接', ui.ivTab, [['chase', '追いかける面接官'], ['practice', '書いて練習 ' + (data.iv || []).length], ['voice', '声で模擬面接'], ['logs', '本番の記録 ' + (data.logs || []).length]],
+    function (k) {
+      if (k === ui.ivTab) return;
+      // 声の文は、面接官への答えと「声で模擬面接」で混ぜない。
+      var v = ui.voice;
+      if (v.on) voiceStop();
+      if (ui.ivTab === 'chase') { ui.chaseDraft = (ui.chaseDraft || '') + v.text; v.text = ui.voiceKept || ''; ui.voiceKept = ''; }
+      else if (k === 'chase') { ui.voiceKept = v.text; v.text = ''; }
+      ui.ivTab = k; render(true);
+    }));
+  if (ui.ivTab === 'chase') { renderChase(data, root); return; }
   if (ui.ivTab === 'voice') { renderVoice(data, root); return; }
   if (ui.ivTab === 'practice') {
     root.appendChild(h('p', {class: 'note'}, 'よく聞かれる質問に、話すつもりで答えを書きます。「面接官に聞く」で AI が面接官として感想と深掘りの質問を返します。'));
@@ -375,7 +384,7 @@ function voiceStart(q) {
     if (el) el.textContent = v.text + interim;
   };
   // 黙ると止まる端末があるので、時間内ならつなぎ直す。
-  rec.onend = function () { if (v.on) { try { rec.start(); } catch (e) {} } };
+  rec.onend = function () { if (v.on) { try { rec.start(); } catch (e) {} } else render(); };     // 止めた後に届いた最後の言葉も出す
   rec.onerror = function (e) {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { v.err = 'マイクが使えません。ブラウザの設定でマイクを許可してください'; voiceStop(); render(true); }
   };
@@ -432,6 +441,100 @@ function renderVoice(data, root) {
   }
   if (ui.aiErr['iv:' + q.id]) root.appendChild(h('p', {class: 'err'}, ui.aiErr['iv:' + q.id]));
   if (q.feedback) root.appendChild(fold('fb:iv:' + q.id, '面接官の評価を見る', [h('div', {class: 'feedback'}, q.feedback)], 'fold fb'));
+}
+
+// ---------- 追いかける面接官 ----------
+// AI が面接官になり、答えのあいまいな所を続けて突く。決まった回数で終わり、評価と弱点が残る。
+
+var CHASE_THEMES = ['志望動機', 'ガクチカ（学生時代に力を入れたこと）', '自己PR', '挫折・失敗の経験', 'チームでの役割', '将来やりたいこと'];
+
+async function chaseNext(c, end) {
+  ui.chaseBusy = true; ui.chaseErr = ''; c.ending = end; store.chaseSave(c); render(true);      // 評価の途中で切れたら、評価からやり直す
+  var r = await store.chase(c, end), now = store.chaseSaved();
+  ui.chaseBusy = false;
+  if (!now || now.id !== c.id) { render(true); return; }      // 待っている間にやめた
+  if (r.error) ui.chaseErr = AI_ERRORS[r.error] || AI_ERRORS.ai;
+  else if (end) { store.chaseSave(null); ui.open['chase:' + r.item.id] = true; ui.chaseDone = true; }
+  else { c.messages = c.messages.concat([{role: 'assistant', content: r.reply}]); store.chaseSave(c); }
+  render(ui.tab === 'iv' && ui.ivTab === 'chase');      // ほかのページで書いている文を消さない
+}
+
+function chaseBegin(theme, company, esId) {
+  ui.chaseDone = false; ui.chaseDraft = '';
+  chaseNext({id: store.newId('k'), theme: theme, company: company, esId: esId, messages: [{role: 'user', content: SK_CHASE_START}]}, false);
+}
+
+function renderChase(data, root) {
+  var c = store.chaseSaved();
+  if (c) { renderChaseTalk(c, root); return; }
+  root.appendChild(h('p', {class: 'note'}, '面接官が、答えのあいまいな所を' + SK_CHASE_TURNS + '回続けて深掘りします。最後に評価と弱点が残り、次の回はその弱点も確かめに来ます。'));
+  if (ui.chaseDone) root.appendChild(h('p', {class: 'note'}, h('b', {}, '終わりました。評価は下にあります。')));
+  var es = (data.es || []).filter(function (e) { return e.text; }), names = {};
+  (data.notes || []).concat(data.deadlines || []).forEach(function (x) { if (x.company) names[x.company] = 1; });
+  root.appendChild(h('form', {class: 'f', onsubmit: function (e) {
+    e.preventDefault();
+    var f = e.target.elements, v = f.theme.value, own = f.own.value.trim(), co = f.company.value.trim();
+    var pick = v.slice(0, 3) === 'es:' ? es[skFind(es, v.slice(3))] : null;
+    chaseBegin(own || (pick ? 'ES「' + (pick.question || '設問なし') + '」' : v), co || (pick ? pick.company : ''), pick && !own ? pick.id : '');
+  }}, [
+    h('label', {}, ['テーマ', h('select', {name: 'theme', id: 'chase-theme'}, CHASE_THEMES.map(function (t) { return h('option', {value: t}, t); })
+      .concat(es.map(function (e) { return h('option', {value: 'es:' + e.id}, 'ES：' + (e.company || '会社未記入') + ' ' + (e.question || '')); })))]),
+    h('label', {}, ['自分で決めたテーマ（あれば、こちらを使う）', h('input', {type: 'text', name: 'own', id: 'chase-own', maxlength: 200, placeholder: '例：なぜ外資なのか'})]),
+    h('label', {}, ['会社（なくてもよい）', h('input', {type: 'text', name: 'company', id: 'chase-co', list: 'chase-cos', maxlength: 60}),
+      h('datalist', {id: 'chase-cos'}, Object.keys(names).sort().map(function (n) { return h('option', {value: n}); }))]),
+    h('button', {class: 'primary', type: 'submit'}, '面接を始める')
+  ]));
+  var past = (data.chases || []).slice().reverse();
+  if (past.length) root.appendChild(h('h2', {}, 'これまでの面接'));
+  root.appendChild(h('ul', {class: 'list'}, past.map(function (p) {
+    return h('li', {class: 'escard'}, fold('chase:' + p.id, [h('span', {class: 'mono'}, md(p.date) + ' '), (p.company ? p.company + '・' : '') + p.theme], [
+      h('div', {class: 'feedback'}, p.result),
+      fold('chaselog:' + p.id, 'やりとりを見る', [h('div', {class: 'feedback'}, p.log)], 'fold fb'),
+      h('div', {class: 'actions'}, [delButton('chases', p.id)])
+    ], 'fold es'));
+  })));
+}
+
+function renderChaseTalk(c, root) {
+  var v = ui.voice, busy = !!ui.chaseBusy, msgs = c.messages, answered = (msgs.length - (msgs.length % 2 ? 1 : 2)) / 2;
+  var waiting = msgs[msgs.length - 1].role === 'assistant';
+  if (!v.on && v.text) { ui.chaseDraft = (ui.chaseDraft || '') + v.text; v.text = ''; }
+  root.appendChild(h('p', {class: 'note'}, (c.company ? c.company + '・' : '') + c.theme + '（答えた数 ' + answered + ' / ' + SK_CHASE_TURNS + '）'));
+  root.appendChild(h('div', {class: 'chat-log', 'aria-live': 'polite'}, msgs.slice(1).map(function (m) { return h('div', {class: 'msg ' + m.role}, m.content); })
+    .concat(busy ? [h('div', {class: 'msg assistant thinking'}, c.ending ? '評価を書いています…（30秒ほど）' : '面接官が考えています…')] : [])));
+  if (ui.chaseErr) root.appendChild(h('p', {class: 'err'}, ui.chaseErr));
+  if (v.err) root.appendChild(h('p', {class: 'err'}, v.err));
+  var end = function () {      // 評価は、最後の自分の答えまでを見る
+    if (v.on) voiceStop();
+    c.messages = waiting ? msgs.slice(0, -1) : msgs;
+    chaseNext(c, true);
+  };
+  if (!busy && waiting && v.on) {
+    root.appendChild(h('p', {class: 'voice-live', id: 'voice-live', 'aria-live': 'polite'}, v.text + (v.interim || '') || '（聞き取っています…）'));
+    root.appendChild(h('button', {class: 'primary rec on', type: 'button', onclick: function () { voiceStop(); render(true); }}, '■ 話し終わった'));
+    return;
+  }
+  if (!busy && waiting) {
+    var box = h('textarea', {id: 'chase-a', rows: 5, 'aria-label': '答え', maxlength: 4000, placeholder: '話すつもりで答える', value: ui.chaseDraft || '',
+      oninput: function (e) { ui.chaseDraft = e.target.value; }});
+    root.appendChild(h('form', {class: 'f', onsubmit: function (e) {
+      e.preventDefault();
+      var t = box.value.trim();
+      if (!t || ui.chaseBusy) return;
+      box.blur(); ui.chaseDraft = '';
+      c.messages = msgs.concat([{role: 'user', content: t}]);
+      chaseNext(c, answered + 1 >= SK_CHASE_TURNS);
+    }}, [box, h('button', {class: 'primary', type: 'submit'}, answered + 1 >= SK_CHASE_TURNS ? '答えて、評価をもらう' : '答える')]));
+    if (Speech) root.appendChild(h('button', {class: 'chip', type: 'button', onclick: function () { v.err = ''; voiceStart({q: '面接'}); }}, '● 声で答える'));
+  } else if (!busy) {
+    root.appendChild(h('button', {class: 'primary', type: 'button', onclick: function () { if (answered >= SK_CHASE_TURNS || c.ending) end(); else chaseNext(c, false); }}, 'もう一度たのむ'));
+  }
+  if (!busy) root.appendChild(h('div', {class: 'actions'}, [
+    answered && answered < SK_CHASE_TURNS ? h('button', {class: 'chip', type: 'button', onclick: end}, 'ここで終えて評価をもらう') : null,
+    h('button', {class: 'del' + (ui.armed === 'chase' ? ' armed' : ''), type: 'button', onclick: function () {
+      if (ui.armed !== 'chase') { ui.armed = 'chase'; render(true); return; }
+      ui.armed = null; ui.chaseErr = ''; ui.chaseDraft = ''; store.chaseSave(null); render(true);
+    }}, ui.armed === 'chase' ? 'もう一度で、残さずやめる' : 'やめる')]));
 }
 
 // ---------- 練習（Webテスト・ケース） ----------
@@ -706,7 +809,7 @@ function render(force) {
     root.appendChild(h('p', {class: 'note'}, ui.busy ? '読み込んでいます…' : ui.msg === 'offline' ? '電波がつながったら、右上の矢印で読み込みます。' : '右上の矢印で読み込みます。'));
     return;
   }
-  ['deadlines', 'todos', 'preds', 'self', 'es', 'iv', 'logs', 'cases', 'drill'].forEach(function (k) { if (!data[k]) data[k] = []; });
+  ['deadlines', 'todos', 'preds', 'self', 'es', 'iv', 'logs', 'cases', 'drill', 'chases'].forEach(function (k) { if (!data[k]) data[k] = []; });
   root.appendChild(chatBox(ui.tab));
   if (ui.tab === 'dead') renderDead(data, root);
   else if (ui.tab === 'todo') renderTodo(data, root);

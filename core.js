@@ -20,6 +20,9 @@ var SK_KINDS = {
   cases: {sheet: 'ケース', cols: ['id', 'type', 'q', 'a', 'feedback'], head: ['ID', '種類', '問題', '自分の答え', 'AIの採点']},
   drill: {sheet: 'Webテスト記録', cols: ['id', 'date', 'type', 'correct', 'total', 'seconds'],
     head: ['ID', '日付', '種類', '正解', '問題数', 'かかった秒'], dateCol: 'B'},
+  // 追いかける面接官。終わった時に AI の評価といっしょにサーバーが書く（画面からは消すだけ）。
+  chases: {sheet: '面接深掘り', cols: ['id', 'date', 'company', 'theme', 'log', 'result', 'weak'],
+    head: ['ID', '日付', '会社', 'テーマ', 'やりとり', '評価', '弱点（次の面接官に渡す）'], dateCol: 'B'},
   // Claude が Web で調べて書く（画面からは読むだけ）。会社は締切シートの「会社」と同じ書き方。
   notes: {sheet: '企業ノート', cols: ['id', 'company', 'updated', 'business', 'culture', 'selection', 'questions', 'fit', 'sources', 'industry'],
     head: ['ID', '会社', '調べた日', '何をしている会社か', '社風・働き方', '選考の流れ', 'よく聞かれる質問', '自分とのつながり', '出典（1行に1つ）', '業界'], dateCol: 'C'}
@@ -27,7 +30,7 @@ var SK_KINDS = {
 // 画面から書きかえてよい列。
 var SK_EDITABLE = {
   deadlines: ['status'], todos: ['done'], self: ['a'], es: ['company', 'question', 'limit', 'text', 'status'],
-  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect'], cases: ['a'], drill: [], notes: []
+  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect'], cases: ['a'], drill: [], chases: [], notes: []
 };
 var SK_ADDABLE = {deadlines: 1, todos: 1, iv: 1, es: 1, logs: 1, drill: 1};
 // AI にたのめる種類と、その本文の列。
@@ -66,7 +69,7 @@ function skNorm(kind, o, rowNo) {
   } else if (kind === 'es') {
     out.limit = /^\d+$/.test(out.limit) ? Number(out.limit) : '';
     if (SK_ES_STATUSES.indexOf(out.status) < 0) out.status = '下書き';
-  } else if (kind === 'logs') {
+  } else if (kind === 'logs' || kind === 'chases') {
     out.date = skDate(o.date);
   } else if (kind === 'notes') {
     out.updated = skDate(o.updated);
@@ -375,6 +378,84 @@ function skChatMessages(list) {
   return out[out.length - 1].role === 'user' ? out : null;
 }
 
+// ---------- 追いかける面接官 ----------
+// 会話は画面が持ち、毎回ぜんぶ送る（サーバーは途中を覚えない）。SK_CHASE_TURNS 回答えたら評価して保存する。
+
+var SK_CHASE_TURNS = 5, SK_CHASE_START = 'お願いします。';
+
+// 前の面接で出た弱点（新しい順に5回分）。
+function skChaseWeak(data) {
+  return (data.chases || []).filter(function (c) { return c.weak; }).slice(-5).reverse()
+    .map(function (c) { return '・' + c.date + ' ' + c.theme + '：' + skCut(c.weak, 300); }).join('\n');
+}
+
+// 面接官と評価の両方に渡す、相手（学生）の材料。
+function skChaseContext(req, data) {
+  var at = skFind(data.es || [], skStr(req.esId)), es = at < 0 ? null : data.es[at], note = skNoteOf(data, req.company), self = skSelfSummary(data), weak = skChaseWeak(data);
+  return '会社：' + (skCut(req.company, 60) || '決めていない（ふつうの新卒面接として）') + '\nテーマ：' + skCut(req.theme, 200) +
+    (es && es.text ? '\n\n提出した ES\n設問：' + es.question + '\n本文：' + skCut(es.text, 2000) : '') +
+    (note ? '\n\n会社について（調べたメモ）\n' + skCut(note.business, 600) + '\n' + skCut(note.culture, 400) + '\nよく聞かれる質問：' + skCut(note.questions, 600) : '') +
+    (self ? '\n\n本人の自己分析メモ（面接官は知らない前提。口に出さない）\n' + self : '') +
+    (weak ? '\n\n前の面接練習で出た弱点（同じ弱点が出ないか、角度を変えて確かめる）\n' + weak : '');
+}
+
+function skChaseSystem(req, data, answered) {
+  return 'あなたは日本の新卒採用の面接官です。相手は2029年3月卒業予定の大学2年生。練習なので、本番より厳しめに深掘りします。\n' +
+    '・言い方は実際の面接と同じく丁寧に。威圧したり、人格を否定したりしない。\n' +
+    '・相手の直前の答えの中の、いちばんあいまいな所・根拠のない所・前の答えと食い違う所を1つ選んで突く。相手の言葉を短く引いてから聞く。\n' +
+    '・質問は1回に1つ、2〜3文まで。答えの例やヒント、感想や評価は言わない。\n' +
+    '・答えになっていない時は、見逃さずにもう一度同じことを聞く。\n' +
+    '・相手が言っていないことや、会社についてメモにない事実を作らない。\n' +
+    '・質問の文だけを書く。見出し、かぎかっこの役名、Markdown の記号は使わない。\n' +
+    (answered ? 'これまでに' + answered + '回答えた。全部で' + SK_CHASE_TURNS + '回で終わる。' + (answered === SK_CHASE_TURNS - 1 ? '次が最後の質問。' : '')
+      : '最初の質問をする。あいさつは一言だけにして、テーマについて聞く。') +
+    '\n\n--- 材料 ---\n' + skChaseContext(req, data);
+}
+
+function skChaseLog(msgs) {
+  return msgs.slice(1).map(function (m) { return (m.role === 'user' ? '自分：' : '面接官：') + m.content; }).join('\n\n');
+}
+
+function skChaseEndPrompt(req, data, msgs) {
+  return '次の面接練習を、面接官として評価してください。厳しめに、でも丁寧に。答えは声を文字にしたものかもしれないので、変換ミスは気にしません。\n\n' +
+    skChaseContext(req, data) + '\n\n--- やりとり ---\n' + skChaseLog(msgs) +
+    '\n\n次の形で答えてください。\n【結果】通す・迷う・見送る のどれかと、その理由を1〜2文\n【よかった答え】どの答えの何がよかったか\n' +
+    '【くずれた所】いちばん弱かった答えを引き、なぜ弱いか。言っていることの食い違いがあれば必ず挙げる\n' +
+    '【こう答えるとよい】くずれた所の答え方の例（200字ほど）。本人が言っていない事実は足さず、足りない所は（ここに数字）のように空けておく\n' +
+    '【弱点】次の練習で確かめることを1〜3つ、1行に1つ、短く';
+}
+
+// 【弱点】の中身だけを取り出す。
+function skChaseWeakOf(text) {
+  var m = /【弱点】([^【]*)/.exec(text);
+  return m ? m[1].trim() : '';
+}
+
+// 会話の形を確かめる。最後が自分の答えで、答えた回数を数える。
+function skChaseTurns(req) {
+  var msgs = skChatMessages(req.messages);
+  if (!msgs || !skStr(req.theme)) return null;
+  var n = (msgs.length - 1) / 2;
+  return n > SK_CHASE_TURNS ? null : {msgs: msgs, answered: n};
+}
+
+function skChase(req, deps) {
+  var t = skChaseTurns(req), end = req.action === 'chaseEnd', id = skStr(req.id), text;
+  if (!t || (end ? !id || !t.answered : t.answered >= SK_CHASE_TURNS)) return {ok: false, error: 'bad'};
+  var data = deps.read(), list = data.chases || (data.chases = []), had = end ? skFind(list, id) : -1;
+  if (had >= 0) return {ok: true, item: list[had]};      // 答えが届かずに送り直された時は、保存したものを返す
+  try {
+    text = end ? deps.ai(SK_AI_SYSTEM, skChaseEndPrompt(req, data, t.msgs)) : deps.ai(skChaseSystem(req, data, t.answered), t.msgs, {});
+    if (text && typeof text === 'object') text = text.text;
+  } catch (e) { return {ok: false, error: String(e && e.message || e) === 'nokey' ? 'nokey' : 'ai'}; }
+  if (!end) return {ok: true, reply: text, last: t.answered === SK_CHASE_TURNS - 1};
+  var item = skNorm('chases', {id: id, date: new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10), company: skCut(req.company, 60),
+    theme: skCut(req.theme, 200), log: skChaseLog(t.msgs), result: text, weak: skChaseWeakOf(text)}, 0);
+  list.push(item);
+  deps.write({type: 'add', kind: 'chases', item: item}, data);
+  return {ok: true, item: item};
+}
+
 // 受け付け口。deps は読み書きの道具（GAS ならシート、見本サーバーならメモリ）。
 //   deps.secret: 合言葉 / deps.read(): 全部の中身 / deps.write(op, data): 変更を保存
 //   deps.ai(system, prompt): AI の答え（文字）。キーが無ければ例外 'nokey'
@@ -414,6 +495,7 @@ function skHandle(req, deps) {
     }
     catch (e2) { return {ok: false, error: String(e2 && e2.message || e2) === 'nokey' ? 'nokey' : 'ai'}; }
   }
+  if (req.action === 'chase' || req.action === 'chaseEnd') return skChase(req, deps);
   return {ok: false, error: 'action'};
 }
 
@@ -561,11 +643,12 @@ var SK_SEED = {
     ['ケース', 'コンビニのフードロスを半分にするには、どうしますか']
   ].map(function (r, i) { return {id: 'c' + ('0' + (i + 1)).slice(-2), type: r[0], q: r[1], a: '', feedback: ''}; }),
   drill: [],
+  chases: [],
   notes: []
 };
 
 if (typeof module !== 'undefined') {
-  module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_SEED: SK_SEED,
+  module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_CHASE_TURNS: SK_CHASE_TURNS, SK_CHASE_START: SK_CHASE_START, skChaseSystem: skChaseSystem, SK_SEED: SK_SEED,
     skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
     skMail: skMail, skPlaceKind: skPlaceKind, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
     skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skAiReply: skAiReply, skChatContext: skChatContext, skChatSystem: skChatSystem, skChatMessages: skChatMessages, SK_CHAT_PAGES: SK_CHAT_PAGES, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};
