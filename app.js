@@ -816,6 +816,10 @@ async function chatSend(page, text) {
   render(true);
 }
 
+// 見出しの右を走る小さな路線。電車は飾りで、AI が考えている間は速く走る
+var RAIL = '<svg class="rail" viewBox="0 0 170 22" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><path d="M-160 15H52L64 7H112L122 15H176"/><path class="train" pathLength="100" d="M-160 15H52L64 7H112L122 15H176"/>' +
+  '<circle cx="30" cy="15" r="3.4"/><circle cx="88" cy="7" r="3.4"/><circle cx="146" cy="15" r="3.4"/></svg>';
+
 function chatBox(page) {
   var list = chatLoad(page), busy = ui.chatBusy === page;
   var log = list.map(function (m) {
@@ -825,7 +829,7 @@ function chatBox(page) {
     }))) : null]);
   });
   if (busy) log.push(h('div', {class: 'msg assistant thinking'}, '考えています…（ネットで調べる時は30秒ほど）'));
-  var input = h('textarea', {id: 'chat-' + page, rows: 2, placeholder: CHAT_HINTS[page] || '質問を書く', value: ui.chatDraft || '',
+  var input = h('textarea', {id: 'chat-' + page, rows: 2, 'aria-label': '質問', placeholder: '質問を書く', value: ui.chatDraft || '',
     oninput: function (e) { ui.chatDraft = e.target.value; }});
   var form = h('form', {class: 'chat-form', onsubmit: function (e) {
     e.preventDefault();
@@ -833,11 +837,16 @@ function chatBox(page) {
     if (!t || busy) return;
     input.blur();
     chatSend(page, t);
-  }}, [input, h('button', {class: 'primary', type: 'submit', disabled: busy}, '送る')]);
-  var body = [h('div', {class: 'chat-log', 'aria-live': 'polite'}, log.length ? log : [h('p', {class: 'note'}, 'このページの中身を見ながら答えます。何でも聞いてください。')]), form];
+  }}, [input, h('button', {class: 'primary', type: 'submit', disabled: busy}, busy ? '考え中' : '送る')]);
+  var asks = [h('p', {class: 'note'}, 'このページの中身を見て答えます。')].concat((CHAT_HINTS[page] || '').replace(/^例：/, '').split('／').filter(Boolean).map(function (t) {
+    return h('button', {class: 'ask', type: 'button', onclick: function () { input.value = ui.chatDraft = t; input.focus(); }}, t);
+  }));
+  var body = [h('div', {class: 'chat-log', 'aria-live': 'polite'}, log.length ? log : asks), form];
   if (ui.chatErr) body.push(h('p', {class: 'err'}, ui.chatErr));
   if (list.length) body.push(h('button', {class: 'chip', type: 'button', onclick: function () { chatSave(page, []); render(true); }}, '会話を消す'));
-  return fold('chat:' + page, 'AI に質問する' + (list.length ? '（' + Math.ceil(list.length / 2) + '）' : ''), body, 'fold group chat');
+  var box = fold('chat:' + page, 'AI に質問する' + (list.length ? '（' + Math.ceil(list.length / 2) + '）' : ''), body, 'fold group chat' + (busy ? ' busy' : ''));
+  box.firstChild.insertAdjacentHTML('beforeend', RAIL);
+  return box;
 }
 
 // ---------- 全体 ----------
