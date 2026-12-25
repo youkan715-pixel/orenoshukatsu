@@ -4,7 +4,7 @@ var store = createStore({
   storage: window.localStorage, fetch: window.fetch.bind(window), now: Date.now, random: Math.random, apply: skApply
 });
 var ui = {tab: 'dead', filter: 'open', ivTab: 'practice', infoTab: 'note', pracTab: 'web', drill: null, drillDone: null, caseId: null, voice: {qid: null, text: '', rec: null, on: false, secs: 0}, settings: false, busy: false, msg: '',
-          armed: null, open: {}, thinking: {}, aiErr: {}};
+          armed: null, triage: {last: null, later: []}, open: {}, thinking: {}, aiErr: {}};
 var TABS = ['dead', 'todo', 'self', 'es', 'iv', 'prac', 'info'];
 var AI_ERRORS = {nokey: 'AI のキーがまだ入っていません（Apps Script の ANTHROPIC_API_KEY）', offline: '電波がつながっていません',
                  empty: '先に本文を書いてください', key: '合言葉が違います', ai: 'AI が答えられませんでした。少しおいてもう一度'};
@@ -83,7 +83,7 @@ function renderStatus() {
 
 function renderBadge(data) {
   var b = document.getElementById('b-dead'), t = todayYmd();
-  var n = data ? (data.deadlines || []).filter(function (d) { var x = skDays(t, d.date); return !d.status && x >= 0 && x <= 3; }).length : 0;
+  var n = data ? (data.deadlines || []).filter(function (d) { var x = skDays(t, skDueDate(d, t)); return skActive(d) && x >= 0 && x <= 3; }).length : 0;
   b.hidden = !n; b.textContent = n;
 }
 
@@ -121,27 +121,42 @@ function aiBlock(kind, item, label, spoken) {
 
 // ---------- 締切 ----------
 
-function deadlineCard(d, today) {
-  var n = skDays(today, d.date), note = skNoteOf(store.data() || {}, d.company);
-  var seg = h('div', {class: 'seg', role: 'group', 'aria-label': '状態'}, [['', 'まだ'], ['応募済', '応募済'], ['見送り', '見送り']].map(function (s) {
-    return h('button', {type: 'button', 'aria-pressed': String(d.status === s[0]), onclick: function () { change({type: 'set', kind: 'deadlines', id: d.id, fields: {status: s[0]}}); }}, s[1]);
-  }));
+function placeTags(d) {
+  return skPlaceKind(d.place).map(function (k) {
+    return h('span', {class: 'tag place' + (k === 'tokyo' ? ' far' : ' ok')}, {online: 'オンライン', osaka: '大阪', tokyo: '東京'}[k]);
+  });
+}
+
+// 折りたたみの中身（どんなもの・手順・場所・申込ページ）。何も無ければ null。
+function deadlineMore(d) {
   var safeUrl = /^https:\/\//.test(d.url || '') ? d.url : '';
-  var more = d.about || d.growth || d.apply || safeUrl || d.place ? fold('dl:' + d.id, '中身・申し込み方・場所', [
+  return d.about || d.growth || d.apply || safeUrl || d.place ? fold('dl:' + d.id, '中身・申し込み方・場所', [
     d.about ? h('div', {class: 'para'}, [h('b', {}, 'どんなもの'), h('p', {}, d.about)]) : null,
     d.growth ? h('div', {class: 'para'}, [h('b', {}, '成長・就活へのつながり'), h('p', {}, d.growth)]) : null,
     d.place ? h('div', {class: 'para'}, [h('b', {}, '開催場所'), h('p', {}, d.place)]) : null,
     d.apply ? h('div', {class: 'para'}, [h('b', {}, '申し込みの手順'), h('p', {}, d.apply)]) : null,
     safeUrl ? h('a', {class: 'apply-link', href: safeUrl, target: '_blank', rel: 'noopener'}, '申込ページを開く ↗') : null
   ], 'fold more') : null;
-  var placeTag = skPlaceKind(d.place).map(function (k) {
-    return h('span', {class: 'tag place' + (k === 'tokyo' ? ' far' : ' ok')}, {online: 'オンライン', osaka: '大阪', tokyo: '東京'}[k]);
-  });
-  return h('li', {class: 'card' + (d.important ? ' imp' : '') + (d.status ? ' done' : '')}, [
-    h('div', {class: 'date'}, [h('span', {class: 'md'}, md(d.date)), h('span', {class: 'left' + (n > 7 || d.status ? ' far' : '')}, d.status ? '' : leftLabel(n))]),
-    h('div', {class: 'co'}, [d.important ? h('span', {class: 'tag'}, '重要') : null, d.status ? h('span', {class: 'tag ok'}, d.status) : null].concat(placeTag, [d.company])),
+}
+
+// 気をつけること：募集ページで確かめられていない、会社の締切が別にある。
+function deadlineNotes(d) {
+  return [skUnchecked(d) ? h('p', {class: 'warn-line'}, '未確認：募集ページを開けていません。応募の前に公式ページで確かめてください') : null,
+    d.companyDate && d.companyDate !== d.date ? h('p', {class: 'note'}, '就活サイトの締切 ' + md(d.date) + '／会社の締切 ' + md(d.companyDate)) : null];
+}
+
+function deadlineCard(d, today) {
+  var due = skDueDate(d, today), n = skDays(today, due), off = !skActive(d), note = skNoteOf(store.data() || {}, d.company);
+  var seg = h('div', {class: 'seg', role: 'group', 'aria-label': '状態'}, [['', 'まだ'], ['要る', '要る'], ['応募済', '応募済'], ['見送り', 'いらない']].map(function (s) {
+    return h('button', {type: 'button', 'aria-pressed': String(d.status === s[0]), onclick: function () { change({type: 'set', kind: 'deadlines', id: d.id, fields: {status: s[0]}}); }}, s[1]);
+  }));
+  var more = deadlineMore(d);
+  return h('li', {class: 'card' + (d.important ? ' imp' : '') + (off ? ' done' : '')}, [
+    h('div', {class: 'date'}, [h('span', {class: 'md'}, md(due)), h('span', {class: 'left' + (n > 7 || off ? ' far' : '')}, off ? '' : leftLabel(n))]),
+    h('div', {class: 'co'}, [d.important ? h('span', {class: 'tag'}, '重要') : null, d.status ? h('span', {class: 'tag ok'}, d.status === '見送り' ? 'いらない' : d.status) : null].concat(placeTags(d), [d.company])),
     h('div', {class: 'what'}, d.what),
     d.memo ? h('div', {class: 'memo'}, d.memo) : h('div'),
+    h('div', {class: 'full'}, deadlineNotes(d)),
     more ? h('div', {class: 'full'}, more) : null,
     note ? h('div', {class: 'full'}, h('button', {class: 'chip', type: 'button', onclick: function () { openNote(note.id); }}, '企業ノートを見る')) : null,
     h('div', {class: 'actions'}, [seg, delButton('deadlines', d.id)])
@@ -169,22 +184,55 @@ function addDeadlineForm() {
   return fold('add-deadline', '＋ 締切を足す', [form], 'add');
 }
 
+// 仕分け。未仕分けを締切の近い順に1件ずつ出し、「要る」「いらない」を押すと次へ進む。
+// 「あとで」は列の最後に回すだけ（保存しない）。「ひとつ戻す」は直前の1件。
+function triageBox(list, today) {
+  var g = ui.triage, all = skUnsorted(list, today);
+  var rank = function (d) { return g.later.indexOf(d.id); };
+  var queue = all.filter(function (d) { return rank(d) < 0; }).concat(all.filter(function (d) { return rank(d) >= 0; }).sort(function (a, b) { return rank(a) - rank(b); }));
+  if (!queue.length && !g.last) return null;
+  var after = function () { render(true); var el = document.getElementById('triage'); if (el) el.focus({preventScroll: true}); };
+  var pick = function (d, status) { g.last = {id: d.id}; change({type: 'set', kind: 'deadlines', id: d.id, fields: {status: status}}); after(); };
+  var kids = [h('div', {class: 'row2'}, [h('h2', {}, '仕分け'), h('span', {class: 'count', 'aria-live': 'polite'}, queue.length ? '残り' + queue.length + '件' : 'ぜんぶ終わりました')])];
+  if (queue.length) {
+    var d = queue[0], due = skDueDate(d, today), n = skDays(today, due);
+    kids.push(
+      h('div', {class: 'triage-facts'}, [h('span', {class: 'days' + (n > 7 ? ' far' : '')}, md(due) + '　' + leftLabel(n)), d.important ? h('span', {class: 'tag'}, '重要') : null].concat(placeTags(d))),
+      h('div', {class: 'co'}, d.company), h('div', {class: 'what'}, d.what),
+      h('p', {class: 'verdict' + ({'要りそう': ' yes', '要らなそう': ' no'}[d.verdict] || '')}, d.verdict ? [h('b', {}, 'AIの見立て：' + d.verdict), d.reason ? '　' + d.reason : ''] : 'AIの見立てはまだありません'));
+    deadlineNotes(d).concat([deadlineMore(d)]).forEach(function (x) { if (x) kids.push(x); });
+    kids.push(h('div', {class: 'triage-btns'}, [
+      h('button', {type: 'button', class: 'pick-no', onclick: function () { pick(d, '見送り'); }}, 'いらない'),
+      h('button', {type: 'button', class: 'primary', onclick: function () { pick(d, '要る'); }}, '要る')]));
+  }
+  kids.push(h('div', {class: 'chips'}, [
+    g.last ? h('button', {type: 'button', class: 'chip', onclick: function () {
+      var l = g.last; g.last = null; g.later = g.later.filter(function (x) { return x !== l.id; });
+      change({type: 'set', kind: 'deadlines', id: l.id, fields: {status: ''}}); after();
+    }}, 'ひとつ戻す') : null,
+    queue.length > 1 ? h('button', {type: 'button', class: 'chip', onclick: function () { g.later = g.later.filter(function (x) { return x !== queue[0].id; }).concat([queue[0].id]); after(); }}, 'あとで') : null]));
+  return h('section', {class: 'triage', id: 'triage', tabindex: '-1', 'aria-label': '締切の仕分け'}, kids);
+}
+
 function renderDead(data, root) {
   var t = todayYmd();
-  var open = [], done = [], past = [];
+  var open = [], done = [], past = [], mine = skByInd(data, 'deadlines', ui.ind);
   root.appendChild(indChips());
-  skByInd(data, 'deadlines', ui.ind).slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }).forEach(function (d) {
-    if (d.status) done.push(d); else if (skDays(t, d.date) < 0) past.push(d); else open.push(d);
+  var box = triageBox(mine, t);
+  if (box) root.appendChild(box);
+  mine.slice().sort(function (a, b) { var x = skDueDate(a, t), y = skDueDate(b, t); return x < y ? -1 : x > y ? 1 : 0; }).forEach(function (d) {
+    if (!skActive(d)) done.push(d); else if (skDays(t, skDueDate(d, t)) < 0) past.push(d); else open.push(d);
   });
-  var soon = open.filter(function (d) { return skDays(t, d.date) <= 7; });
+  var want = open.filter(function (d) { return d.status === '要る'; });
+  var soon = open.filter(function (d) { return skDays(t, skDueDate(d, t)) <= 7; });
   if (soon.length) {
     root.appendChild(h('section', {class: 'next', 'aria-label': '1週間以内の締切'}, [h('h2', {style: 'margin:0'}, '1週間以内')].concat(soon.map(function (d) {
-      var n = skDays(t, d.date);
+      var n = skDays(t, skDueDate(d, t));
       return h('div', {class: 'row'}, [h('span', {class: 'days' + (n > 3 ? ' far' : '')}, leftLabel(n)), h('span', {}, [h('b', {}, d.company), ' ' + d.what])]);
     }))));
   }
-  var lists = {open: open, done: done, past: past};
-  root.appendChild(chips('表示', ui.filter, [['open', 'これから ' + open.length], ['done', '応募済・見送り ' + done.length], ['past', '過ぎた ' + past.length]],
+  var lists = {open: open, want: want, done: done, past: past};
+  root.appendChild(chips('表示', ui.filter, [['open', 'これから ' + open.length], ['want', '要る ' + want.length], ['done', '応募済・いらない ' + done.length], ['past', '過ぎた ' + past.length]],
     function (k) { ui.filter = k; render(true); }));
   var shown = lists[ui.filter];
   if (ui.filter === 'past' || ui.filter === 'done') shown = shown.slice().reverse();
@@ -663,7 +711,7 @@ function renderInfo(data, root) {
   if (ui.infoTab === 'note') {
     root.appendChild(indChips());
     var notes = skNotesOrder({notes: skByInd(data, 'notes', ui.ind), deadlines: data.deadlines});
-    root.appendChild(h('p', {class: 'note'}, notes.length ? '締切の近い会社から並べています。新しい会社は、毎週日曜の締切集めのついでに Claude が調べて足します。' : ui.ind ? '「' + ui.ind + '」の企業ノートはまだありません。' : 'まだノートがありません。Claude が調べて書き込むと、ここに出ます。'));
+    root.appendChild(h('p', {class: 'note'}, notes.length ? '締切の近い会社から並べています。新しい会社は、毎朝の締切集めのついでに Claude が調べて足します。' : ui.ind ? '「' + ui.ind + '」の企業ノートはまだありません。' : 'まだノートがありません。Claude が調べて書き込むと、ここに出ます。'));
     root.appendChild(h('div', {class: 'list'}, notes.map(function (x) {
       var n = x.note;
       return h('div', {id: 'note-' + n.id}, fold('note:' + n.id, [h('b', {}, n.company), n.industry && !ui.ind ? h('span', {class: 'tag'}, n.industry) : null, x.next ? h('span', {class: 'tag'}, '締切 ' + md(x.next)) : null], noteBody(n), 'fold group'));
@@ -692,8 +740,8 @@ function renderIndustries(data, root) {
   root.appendChild(h('p', {class: 'note'}, '星は若手のうちの評価（主観、3つが最高）。対策は一般的な傾向なので、会社ごとの違いは企業ノートで確かめてください。'));
   root.appendChild(h('div', {class: 'list'}, INDUSTRIES.map(function (x) {
     var notes = skByInd(data, 'notes', x.key);
-    var dls = skByInd(data, 'deadlines', x.key).filter(function (d) { return !d.status && skDays(t, d.date) >= 0; })
-      .sort(function (a, b) { return a.date < b.date ? -1 : 1; }).slice(0, 3);
+    var dls = skByInd(data, 'deadlines', x.key).filter(function (d) { return skActive(d) && skDays(t, skDueDate(d, t)) >= 0; })
+      .sort(function (a, b) { return skDueDate(a, t) < skDueDate(b, t) ? -1 : 1; }).slice(0, 3);
     var part = function (title, text) { return h('div', {class: 'para'}, [h('b', {}, title), h('p', {}, text)]); };
     var key = 'ind:' + x.key;
     if (ui.ind === x.key && ui.open[key] === undefined) ui.open[key] = true;
@@ -704,7 +752,7 @@ function renderIndustries(data, root) {
         return h('button', {class: 'chip', type: 'button', onclick: function () { openNote(n.id); }}, n.company);
       })) : h('p', {}, 'まだありません。')]),
       h('div', {class: 'para'}, [h('b', {}, '近い締切'), dls.length ? h('ul', {class: 'src'}, dls.map(function (d) {
-        return h('li', {}, md(d.date) + '　' + d.company + '　' + d.what);
+        return h('li', {}, md(skDueDate(d, t)) + '　' + d.company + '　' + d.what);
       })) : h('p', {}, '今はありません。')])
     ], 'fold group');
   })));

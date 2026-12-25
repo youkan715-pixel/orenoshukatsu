@@ -2,13 +2,16 @@
 // Google Apps Script でも Node（試験・見本サーバー）でも同じファイルが動く。
 // 画面（index.html）も読み込む。Apps Script では main.js と同じ場所に並ぶので、関数名は main.js と重ねない（main.js 側は名前の最後に _ を付ける）。
 
-var SK_STATUSES = ['', '応募済', '見送り'];
+// 空は未仕分け。「見送り」は仕分けの「いらない」。空と「要る」は、まだ終わっていないので締切前に知らせる。
+var SK_STATUSES = ['', '要る', '応募済', '見送り'];
+var SK_VERDICTS = ['要りそう', '迷う', '要らなそう'];
+var SK_CHECKED = ['公式', '就活サイト', '検索だけ'];
 var SK_ES_STATUSES = ['下書き', '提出済'];
 
 // シートの列の並び（1行目は見出し）。シート名も持つ。
 var SK_KINDS = {
-  deadlines: {sheet: '締切', cols: ['id', 'date', 'company', 'what', 'memo', 'important', 'status', 'about', 'growth', 'apply', 'url', 'place'],
-    head: ['ID', '締切日', '会社', '内容', 'メモ', '重要', '状態（空=まだ／応募済／見送り）', 'どんなもの', '成長・就活へのつながり', '申し込みの手順', '申込ページ', '開催場所'], dateCol: 'B'},
+  deadlines: {sheet: '締切', cols: ['id', 'date', 'company', 'what', 'memo', 'important', 'status', 'about', 'growth', 'apply', 'url', 'place', 'verdict', 'reason', 'checked', 'companyDate'],
+    head: ['ID', '締切日', '会社', '内容', 'メモ', '重要', '状態（空=未仕分け／要る／応募済／見送り）', 'どんなもの', '成長・就活へのつながり', '申し込みの手順', '申込ページ', '開催場所', '見立て（要りそう／迷う／要らなそう）', '見立ての理由', '確かめた所（公式／就活サイト／検索だけ）', '会社の締切（違う時だけ）'], dateCol: 'B'},
   todos: {sheet: 'やること', cols: ['id', 'text', 'due', 'done'], head: ['ID', 'やること', '期限', '済'], dateCol: 'C'},
   preds: {sheet: '予測', cols: ['when', 'company', 'what', 'industry'], head: ['時期', '業界・会社', '内容', '業界']},
   self: {sheet: '自己分析', cols: ['id', 'group', 'q', 'a'], head: ['ID', '分類', '問い', '答え']},
@@ -63,7 +66,10 @@ function skNorm(kind, o, rowNo) {
   if (out.id === '' && kind !== 'preds') out.id = 'row' + rowNo;
   if (kind === 'deadlines') {
     out.date = skDate(o.date); out.important = skBool(o.important);
+    out.companyDate = skDate(o.companyDate);
     if (SK_STATUSES.indexOf(out.status) < 0) out.status = '';
+    if (SK_VERDICTS.indexOf(out.verdict) < 0) out.verdict = '';
+    if (SK_CHECKED.indexOf(out.checked) < 0) out.checked = '';
   } else if (kind === 'todos') {
     out.due = skDate(o.due); out.done = skBool(o.done);
   } else if (kind === 'es') {
@@ -118,13 +124,32 @@ function skDays(fromYmd, toYmd) {
   return Math.round((Date.parse(toYmd + 'T00:00:00Z') - Date.parse(fromYmd + 'T00:00:00Z')) / 86400e3);
 }
 
+// まだ終わっていない締切か（未仕分けと「要る」）。
+function skActive(d) { return !d.status || d.status === '要る'; }
+
+// 数える締切日。就活サイトの締切が過ぎても、会社の締切が先にあればそちらを使う。
+function skDueDate(d, today) { return d.date < today && d.companyDate > d.date ? d.companyDate : d.date; }
+
+// 募集ページで確かめられていないか。印が無い古い行は、自動で足した（w で始まる）のに申込ページが無いものを未確認とみなす。
+function skUnchecked(d) {
+  return d.checked === '検索だけ' || (!d.checked && /^w\d/.test(d.id) && !/^https:\/\//.test(d.url || ''));
+}
+
+// 仕分けを待っている締切。近い順、同じ日なら重要なものから。
+function skUnsorted(list, today) {
+  return (list || []).filter(function (d) { return !d.status && d.date && skDueDate(d, today) >= today; }).sort(function (a, b) {
+    var x = skDueDate(a, today), y = skDueDate(b, today);
+    return x < y ? -1 : x > y ? 1 : (b.important ? 1 : 0) - (a.important ? 1 : 0);
+  });
+}
+
 // 今日から within 日以内に締切が来る、まだ手をつけていないもの。近い順。
 function skDueSoon(data, today, within) {
   var out = [];
   (data.deadlines || []).forEach(function (d) {
-    if (!d.date || d.status) return;
-    var n = skDays(today, d.date);
-    if (n >= 0 && n <= within) out.push({kind: '締切', date: d.date, days: n, title: d.company + '：' + d.what, important: d.important});
+    if (!d.date || !skActive(d)) return;
+    var due = skDueDate(d, today), n = skDays(today, due);
+    if (n >= 0 && n <= within) out.push({kind: '締切', date: due, days: n, title: d.company + '：' + d.what, important: d.important});
   });
   (data.todos || []).forEach(function (t) {
     if (!t.due || t.done) return;
@@ -232,7 +257,7 @@ function skByInd(data, kind, ind) {
 function skNotesOrder(data) {
   var next = {};
   (data.deadlines || []).forEach(function (d) {
-    if (d.status || !d.date) return;
+    if (!skActive(d) || !d.date) return;
     if (!next[d.company] || d.date < next[d.company]) next[d.company] = d.date;
   });
   return (data.notes || []).slice().sort(function (a, b) {
@@ -294,13 +319,14 @@ function skCut(s, n) { s = skStr(s); return s.length > n ? s.slice(0, n) + '…'
 // ページの中身のまとめ（AI に渡す）。長くなりすぎないように切る。
 function skChatContext(page, data, today) {
   var L = [];
-  var up = (data.deadlines || []).filter(function (d) { return d.date && skDays(today, d.date) >= -7; })
-    .sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+  var up = (data.deadlines || []).filter(function (d) { return d.date && skDays(today, skDueDate(d, today)) >= -7; })
+    .sort(function (a, b) { return skDueDate(a, today) < skDueDate(b, today) ? -1 : 1; });
   if (page === 'dead' || page === 'todo') {
     L.push('【締切（近い順）】');
     up.slice(0, 30).forEach(function (d) {
-      L.push('・' + d.date + '（' + (skDays(today, d.date) < 0 ? '過ぎた' : 'あと' + skDays(today, d.date) + '日') + '）' + d.company + '：' + d.what +
-        (d.status ? '［' + d.status + '］' : '［まだ］') + (d.place ? '／場所：' + skCut(d.place, 60) : '') + (d.apply ? '／申込：' + skCut(d.apply.replace(/\n/g, ' '), 120) : ''));
+      var due = skDueDate(d, today), n = skDays(today, due);
+      L.push('・' + due + '（' + (n < 0 ? '過ぎた' : 'あと' + n + '日') + '）' + d.company + '：' + d.what +
+        '［' + (d.status || '未仕分け') + '］' + (d.place ? '／場所：' + skCut(d.place, 60) : '') + (d.apply ? '／申込：' + skCut(d.apply.replace(/\n/g, ' '), 120) : ''));
     });
   }
   if (page === 'todo' || page === 'dead') {
@@ -649,7 +675,7 @@ var SK_SEED = {
 
 if (typeof module !== 'undefined') {
   module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_CHASE_TURNS: SK_CHASE_TURNS, SK_CHASE_START: SK_CHASE_START, skChaseSystem: skChaseSystem, SK_SEED: SK_SEED,
-    skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon,
+    skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon, skActive: skActive, skDueDate: skDueDate, skUnchecked: skUnchecked, skUnsorted: skUnsorted,
     skMail: skMail, skPlaceKind: skPlaceKind, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
     skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skAiReply: skAiReply, skChatContext: skChatContext, skChatSystem: skChatSystem, skChatMessages: skChatMessages, SK_CHAT_PAGES: SK_CHAT_PAGES, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};
 }

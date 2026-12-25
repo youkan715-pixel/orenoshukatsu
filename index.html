@@ -190,6 +190,19 @@ main>*{min-width:0}
 .pick{width:100%;text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:.9rem}
 .pick.on{border-color:var(--accent)}
 .badge{font-size:.7rem;background:var(--hot);color:var(--panel);border-radius:99px;padding:0 5px;margin-left:2px}
+.triage{background:var(--panel);border:2px solid var(--accent);border-radius:14px;padding:14px;display:grid;gap:8px}
+.triage:focus{outline:none}
+.triage h2{margin:0}
+.triage-facts{display:flex;flex-wrap:wrap;gap:4px 2px;align-items:center}
+.triage-facts .days{margin-right:8px}
+.verdict{margin:0;padding:8px 12px;border-radius:10px;background:var(--bg);font-size:.9rem}
+.verdict.yes{background:var(--ok-soft)}
+.verdict.yes b{color:var(--ok)}
+.verdict.no b{color:var(--muted)}
+.warn-line{margin:0;color:var(--hot);font-size:.85rem;font-weight:700}
+.triage-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.triage-btns button{min-height:52px;font-size:1.05rem}
+.pick-no{background:var(--panel);border:1px solid var(--line);border-radius:10px;font-weight:700}
 @media (prefers-reduced-motion:reduce){.icon-btn.spin svg{animation:none}}
 </style>
 </head>
