@@ -808,11 +808,43 @@ function openNote(id) {
   if (el) el.scrollIntoView({block: 'start'});
 }
 
+function deepTag(n) {
+  var d = skDeepOf(store.data() || {}, n.company);
+  return d ? h('span', {class: 'tag'}, d.text ? '詳しく調べた' : d.state === 'だめ' ? '調べられず' : '調べる予定') : null;
+}
+
+// 企業研究「詳しく調べる」。頼む・取り消す・結果を読む。中身は夜に Apps Script が書く。
+function deepBlock(n) {
+  var d = skDeepOf(store.data() || {}, n.company), id = 'dp-' + n.id;
+  var btn = function (label, op) { return h('button', {class: 'chip', type: 'button', onclick: function () { change(op); render(true); }}, label); };
+  var again = function (label) { return btn(label, {type: 'set', kind: 'deep', id: d.id, fields: {state: '待ち', asked: todayYmd()}}); };
+  var kids = [h('b', {}, '詳しい企業研究')];
+  if (!d) kids.push(h('p', {class: 'note'}, '稼ぎ方の数字・競合とのちがい・この1年の動き・社員の声・聞くとよいことを、夜に調べて、ふつうは翌朝ここに出します。'),
+    btn('詳しく調べる', {type: 'add', kind: 'deep', item: {id: id, company: n.company, asked: todayYmd()}}));
+  else if (d.state === '待ち') kids.push(h('p', {class: 'note'}, (d.tries ? '1回うまくいかなかったので、次の夜にもう一度調べます。' : '次の夜に調べます。') + '一晩に3社まで、押した順です。'),
+    btn('取り消す', {type: 'del', kind: 'deep', id: d.id}));
+  else if (d.state === '調べ中') kids.push(h('p', {class: 'note'}, '調べています。ふつうは朝までに、混んでいる日は翌日中にここに出ます。'));
+  else if (d.state === 'だめ') kids.push(h('p', {class: 'note'}, '調べられませんでした。'), again('もう一度調べる'));
+  if (d && d.text) {
+    var src = d.sources.split('\n').filter(function (u) { return /^https?:\/\//.test(u); });
+    kids.push(h('div', {class: 'deep'}, d.text.split(/(?=【[^】]+】)/).map(function (part) {
+      var m = /^【([^】]+)】\s*([\s\S]*)$/.exec(part.trim());
+      return m ? h('section', {}, [h('h4', {}, m[1]), h('p', {}, m[2].trim())]) : null;
+    })));
+    kids.push(fold('deep-src:' + d.id, '出典 ' + src.length + '件（番号は文の後ろの [1] と同じ）', h('ol', {class: 'src'}, src.map(function (u) {
+      return h('li', {}, h('a', {href: u, target: '_blank', rel: 'noopener'}, u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)));
+    }))));
+    kids.push(h('p', {class: 'note'}, d.doneOn + ' に AI が調べた内容です。大事な数字は出典で確かめてください。'));
+    if (d.state === 'できた') kids.push(again('もう一度調べる'));
+  }
+  return h('div', {class: 'para deep-box'}, kids);
+}
+
 function noteBody(n) {
   var part = function (title, text) { return text ? h('div', {class: 'para'}, [h('b', {}, title), h('p', {}, text)]) : null; };
   var links = n.sources.split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
   return [part('何をしている会社か', n.business), part('社風・働き方', n.culture), part('選考の流れ', n.selection),
-    part('よく聞かれる質問', n.questions), part('自分とのつながり', n.fit),
+    part('よく聞かれる質問', n.questions), part('自分とのつながり', n.fit), deepBlock(n),
     links.length ? h('div', {class: 'para'}, [h('b', {}, '出典'), h('ul', {class: 'src'}, links.map(function (u) {
       return h('li', {}, /^https?:\/\//.test(u) ? h('a', {href: u, target: '_blank', rel: 'noopener'}, u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)) : u);
     }))]) : null,
@@ -827,7 +859,7 @@ function renderInfo(data, root) {
     root.appendChild(h('p', {class: 'note'}, notes.length ? '締切の近い会社から並べています。新しい会社は、毎朝の締切集めのついでに Claude が調べて足します。' : ui.ind ? '「' + ui.ind + '」の企業ノートはまだありません。' : 'まだノートがありません。Claude が調べて書き込むと、ここに出ます。'));
     root.appendChild(h('div', {class: 'list'}, notes.map(function (x) {
       var n = x.note;
-      return h('div', {id: 'note-' + n.id}, fold('note:' + n.id, [h('b', {}, n.company), n.industry && !ui.ind ? h('span', {class: 'tag'}, n.industry) : null, x.next ? h('span', {class: 'tag'}, '締切 ' + md(x.next)) : null], noteBody(n), 'fold group'));
+      return h('div', {id: 'note-' + n.id}, fold('note:' + n.id, [h('b', {}, n.company), n.industry && !ui.ind ? h('span', {class: 'tag'}, n.industry) : null, x.next ? h('span', {class: 'tag'}, '締切 ' + md(x.next)) : null, deepTag(n)], noteBody(n), 'fold group'));
     })));
   } else if (ui.infoTab === 'pred') {
     root.appendChild(indChips());
