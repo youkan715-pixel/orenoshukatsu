@@ -26,6 +26,9 @@ var SK_KINDS = {
   // 追いかける面接官。終わった時に AI の評価といっしょにサーバーが書く（画面からは消すだけ）。
   chases: {sheet: '面接深掘り', cols: ['id', 'date', 'company', 'theme', 'log', 'result', 'weak'],
     head: ['ID', '日付', '会社', 'テーマ', 'やりとり', '評価', '弱点（次の面接官に渡す）'], dateCol: 'B'},
+  // 言い切る練習。1問1行。採点といっしょにサーバーが書く（画面からは消すだけ）。1＝1回目、2＝言い直し。
+  iikiri: {sheet: '言い切り', cols: ['id', 'date', 'qid', 'scene', 'type', 'q', 'a1', 's1', 'm1', 'f1', 'a2', 's2', 'm2', 'f2'],
+    head: ['ID', '日付', 'お題のID', '場面', '種類', 'お題', '1回目の答え', '1回目の秒', '1回目（結論・理由・まっすぐ）', '1回目の採点', '2回目の答え', '2回目の秒', '2回目（結論・理由・まっすぐ）', '2回目の採点'], dateCol: 'B'},
   // Claude が Web で調べて書く（画面からは読むだけ）。会社は締切シートの「会社」と同じ書き方。
   notes: {sheet: '企業ノート', cols: ['id', 'company', 'updated', 'business', 'culture', 'selection', 'questions', 'fit', 'sources', 'industry'],
     head: ['ID', '会社', '調べた日', '何をしている会社か', '社風・働き方', '選考の流れ', 'よく聞かれる質問', '自分とのつながり', '出典（1行に1つ）', '業界'], dateCol: 'C'}
@@ -33,7 +36,7 @@ var SK_KINDS = {
 // 画面から書きかえてよい列。
 var SK_EDITABLE = {
   deadlines: ['status'], todos: ['done'], self: ['a'], es: ['company', 'question', 'limit', 'text', 'status'],
-  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect'], cases: ['a'], drill: [], chases: [], notes: []
+  iv: ['a'], logs: ['date', 'company', 'asked', 'answer', 'reflect'], cases: ['a'], drill: [], chases: [], iikiri: [], notes: []
 };
 var SK_ADDABLE = {deadlines: 1, todos: 1, iv: 1, es: 1, logs: 1, drill: 1};
 // AI にたのめる種類と、その本文の列。
@@ -77,6 +80,10 @@ function skNorm(kind, o, rowNo) {
     if (SK_ES_STATUSES.indexOf(out.status) < 0) out.status = '下書き';
   } else if (kind === 'logs' || kind === 'chases') {
     out.date = skDate(o.date);
+  } else if (kind === 'iikiri') {
+    out.date = skDate(o.date);
+    ['s1', 's2'].forEach(function (c) { out[c] = /^\d+$/.test(out[c]) ? Number(out[c]) : 0; });
+    ['m1', 'm2'].forEach(function (c) { if (!/^[○△×]{3}$/.test(out[c])) out[c] = ''; });
   } else if (kind === 'notes') {
     out.updated = skDate(o.updated);
   } else if (kind === 'drill') {
@@ -312,7 +319,7 @@ function skCasePrompt(c) {
 // ---------- ページごとのチャット ----------
 // そのページの中身を短くまとめて AI に渡し、会話で質問に答えてもらう。会話の記録は端末の中だけに持つ。
 
-var SK_CHAT_PAGES = {dead: '締切', todo: 'やること', self: '自己分析', es: 'ES', iv: '面接', prac: '練習（Webテスト・ケース）', info: '情報（企業ノート・業界・予測）'};
+var SK_CHAT_PAGES = {dead: '締切', todo: 'やること', self: '自己分析', es: 'ES', iv: '面接', prac: '練習（Webテスト・ケース・言い切る）', info: '情報（企業ノート・業界・予測）'};
 
 function skCut(s, n) { s = skStr(s); return s.length > n ? s.slice(0, n) + '…' : s; }
 
@@ -346,6 +353,8 @@ function skChatContext(page, data, today) {
   if (page === 'prac') {
     L.push('【Webテストの記録（新しい順）】');
     (data.drill || []).slice(-15).reverse().forEach(function (x) { L.push('・' + x.date + ' ' + x.type + ' ' + x.correct + '/' + x.total + '（' + x.seconds + '秒）'); });
+    L.push('【言い切る練習（新しい順。印は 結論が最初・理由が支える・まっすぐ）】');
+    (data.iikiri || []).slice(-10).reverse().forEach(function (x) { L.push('・' + x.date + ' ' + x.type + '「' + skCut(x.q, 60) + '」1回目 ' + x.m1 + (x.m2 ? ' → 2回目 ' + x.m2 : '') + '\n  1回目の答え：' + skCut(x.a1, 150)); });
     L.push('【ケース・フェルミの答え】');
     (data.cases || []).filter(function (c) { return c.a; }).forEach(function (c) { L.push('・' + c.type + '：' + c.q + '\n  答え：' + skCut(c.a, 300)); });
   }
@@ -482,6 +491,91 @@ function skChase(req, deps) {
   return {ok: true, item: item};
 }
 
+// ---------- 言い切る練習 ----------
+// お題を聞いて30秒で答え、採点を見て同じお題をもう一度答える。お題は画面の iikiri.js が持ち、文ごと送る。
+
+var SK_IKI_DAY = 3, SK_IKI_ITEMS = ['結論が最初', '理由が支える', 'まっすぐ'];
+
+function skIkiGood(marks) { return skStr(marks).split('○').length - 1; }
+
+// 1回目の答えだけで見る。first は直近10問で結論を最初に言えた数、weak はいちばん○が少ない種類（2問以上答えたものから）。
+function skIkiStats(recs) {
+  var done = (recs || []).filter(function (r) { return r.m1; }), last = done.slice(-10), by = {}, weak = '', low = 2;
+  done.slice(-30).forEach(function (r) { var b = by[r.type] || (by[r.type] = {n: 0, good: 0}); b.n++; b.good += skIkiGood(r.m1) / 3; });
+  Object.keys(by).forEach(function (k) { var x = by[k].good / by[k].n; if (by[k].n >= 2 && x < 1 && x < low) { low = x; weak = k; } });
+  return {total: last.length, first: last.filter(function (r) { return r.m1.charAt(0) === '○'; }).length, weak: weak};
+}
+
+// 次のお題。面接と普段を1問ずつ交互にする（1日3問なら2日で半々）。出た回数が少ないものから選び、その日の2問目は苦手な種類を先にする。
+function skIkiNext(bank, recs, today) {
+  recs = recs || [];
+  var prev = recs[recs.length - 1], scene = prev && prev.scene === '面接' ? '普段' : '面接';
+  var seen = {}, good = {}, types = {}, count = 0;
+  recs.forEach(function (r) { seen[r.qid] = (seen[r.qid] || 0) + 1; good[r.qid] = skIkiGood(r.m1); types[r.type] = (types[r.type] || 0) + 1; if (r.date === today) count++; });
+  var weak = count % SK_IKI_DAY === 1 ? skIkiStats(recs).weak : '';
+  var mix = function (id) { var n = 7; for (var i = 0; i < id.length; i++) n = (n * 31 + id.charCodeAt(i) * 97) % 10007; return n; };
+  var key = function (q) { return [seen[q.id] || 0, q.type === weak ? 0 : 1, good[q.id] || 0, types[q.type] || 0, mix(q.id)]; };
+  return bank.filter(function (q) { return q.scene === scene; }).sort(function (a, b) {
+    var x = key(a), y = key(b);
+    for (var i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i];
+    return 0;
+  })[0] || null;
+}
+
+var SK_IKI_SYSTEM = 'あなたは話し方のコーチです。相手は大学2年生。お題を聞いてすぐ30秒で答える練習を採点します。鍛えるのは、結論を最初に言う力と、まっすぐ伝える力です。\n' +
+  '見るのは次の3つだけ。それぞれ ○ △ × を付けます。\n' +
+  '1. 結論が最初：最初の一文だけで、お題への答え（賛否・選んだもの・用件・要点）が分かれば○。2文目で分かれば△。それより後、または最後まで分からなければ×。先に短く受け止める一言（「たしかに」「ごめん」など）は前置きに数えない。\n' +
+  '2. 理由が支える：理由が結論に直接つながり、1つか2つにしぼれていれば○。つながりが弱い、または詰めこみすぎは△。理由がない、結論と食い違うなら×。お題が要約や用件を伝えるもので理由が要らない時は、中身が結論を具体的にしていれば○。\n' +
+  '3. まっすぐ：言い切っていて、相手への配慮もあれば○。「かもしれない」「一応」「できれば」などのぼかしや長い前置きが1か所なら△、2か所以上なら×。相手を見下す・責める・傷つける言い方は、言い切っていても×。\n' +
+  '守ること：\n' +
+  '・意見が正しいか、賛成できるかは採点しない。本当に分からないことを「分からない」と言うのは、ぼかしではない。\n' +
+  '・声を自動で文字にしたものなので、変換ミス・句読点・「えーと」は採点しない。\n' +
+  '・甘くしない。迷ったら低いほうを付ける。ただし、よければ迷わず○を付ける。\n' +
+  '・一言は、相手の言葉を短く「」で引いて、40字まで。\n' +
+  '・直す所は、いちばん効くもの1つだけ。次に話す時にすぐできる形で、50字まで。3つとも○なら「このままでよい」と書き、削って短くできる所があればそこだけ伝える。おわび・前置き・くり返しは足させない。この時の例は、相手の答えを短くしたもの。\n' +
+  '・例は、そのまま声に出せる話し言葉で120字まで。相手が言っていない経験・事実・理由を足さない。足りない所は（ここに理由）のように空けておく。\n' +
+  '答えは次の形の JSON だけを書く。前後に何も書かない。\n' +
+  '{"結論":["○","一言"],"理由":["△","一言"],"まっすぐ":["×","一言"],"直す":"…","例":"…"}';
+
+function skIkiPrompt(q, first, text, secs) {
+  return '場面：' + (q.scene === '面接' ? '就活の面接' : '普段の会話') + '\n種類：' + q.type + '\nお題：' + q.q +
+    (first ? '\n\n1回目の答え（比べるため。採点しない）：\n' + first.a1 + '\n1回目に伝えた直す所：' + (/^直す：(.*)$/m.exec(first.f1) || ['', ''])[1] : '') +
+    '\n\n採点する答え' + (secs ? '（' + secs + '秒）' : '') + '：\n' + text;
+}
+
+// AI の返事を {marks, text} にする。形がちがえば null。text は1行に1つで、画面もシートもこのまま使う。
+function skIkiParse(raw) {
+  var s = skStr(raw), o, marks = '', lines = [];
+  try { o = JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)); } catch (e) { return null; }
+  var line = function (x) { return typeof x === 'string' ? x.replace(/\s*\n\s*/g, ' ').trim() : ''; };
+  var ok = ['結論', '理由', 'まっすぐ'].every(function (k, i) {
+    var x = o[k];
+    if (!Array.isArray(x) || ['○', '△', '×'].indexOf(x[0]) < 0 || !line(x[1])) return false;
+    marks += x[0]; lines.push(SK_IKI_ITEMS[i] + '：' + line(x[1])); return true;
+  });
+  if (!ok || !line(o['直す']) || !line(o['例'])) return null;
+  return {marks: marks, text: lines.concat(['直す：' + line(o['直す']), '例：' + line(o['例'])]).join('\n')};
+}
+
+// req は {id, turn: 1か2, q: {id, scene, type, q}, text, secs}。採点して1行を保存し、その行を返す。
+function skIki(req, deps) {
+  var id = skStr(req.id), turn = req.turn, text = skCut(req.text, 1000), q = req.q || {}, secs = Math.min(600, Math.max(0, Math.round(Number(req.secs) || 0)));
+  if (!id || (turn !== 1 && turn !== 2)) return {ok: false, error: 'bad'};
+  if (!text) return {ok: false, error: 'empty'};
+  var data = deps.read(), list = data.iikiri || (data.iikiri = []), at = skFind(list, id), item = at < 0 ? null : list[at];
+  if (item && item['m' + turn]) return {ok: true, item: item};      // 答えが届かずに送り直された時は、保存したものを返す
+  if (turn === 2 ? !item : ['面接', '普段'].indexOf(q.scene) < 0 || !skStr(q.id) || !skStr(q.type) || !skStr(q.q)) return {ok: false, error: 'bad'};
+  if (turn === 1) item = skNorm('iikiri', {id: id, date: new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10), qid: q.id, scene: q.scene, type: skCut(q.type, 30), q: skCut(q.q, 300)}, 0);
+  var r;
+  try { r = skIkiParse(deps.ai(SK_IKI_SYSTEM, skIkiPrompt(item, turn === 2 ? item : null, text, secs), {effort: 'low'})); }
+  catch (e) { return {ok: false, error: String(e && e.message || e) === 'nokey' ? 'nokey' : 'ai'}; }
+  if (!r) return {ok: false, error: 'form'};
+  item['a' + turn] = text; item['s' + turn] = secs; item['m' + turn] = r.marks; item['f' + turn] = r.text;
+  if (turn === 1) list.push(item);
+  deps.write(turn === 1 ? {type: 'add', kind: 'iikiri', item: item} : {type: 'set', kind: 'iikiri', id: id}, data);
+  return {ok: true, item: item};
+}
+
 // 受け付け口。deps は読み書きの道具（GAS ならシート、見本サーバーならメモリ）。
 //   deps.secret: 合言葉 / deps.read(): 全部の中身 / deps.write(op, data): 変更を保存
 //   deps.ai(system, prompt): AI の答え（文字）。キーが無ければ例外 'nokey'
@@ -522,6 +616,7 @@ function skHandle(req, deps) {
     catch (e2) { return {ok: false, error: String(e2 && e2.message || e2) === 'nokey' ? 'nokey' : 'ai'}; }
   }
   if (req.action === 'chase' || req.action === 'chaseEnd') return skChase(req, deps);
+  if (req.action === 'iikiri') return skIki(req, deps);
   return {ok: false, error: 'action'};
 }
 
@@ -670,11 +765,12 @@ var SK_SEED = {
   ].map(function (r, i) { return {id: 'c' + ('0' + (i + 1)).slice(-2), type: r[0], q: r[1], a: '', feedback: ''}; }),
   drill: [],
   chases: [],
+  iikiri: [],
   notes: []
 };
 
 if (typeof module !== 'undefined') {
-  module.exports = {SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_CHASE_TURNS: SK_CHASE_TURNS, SK_CHASE_START: SK_CHASE_START, skChaseSystem: skChaseSystem, SK_SEED: SK_SEED,
+  module.exports = {SK_IKI_DAY: SK_IKI_DAY, SK_IKI_SYSTEM: SK_IKI_SYSTEM, skIkiStats: skIkiStats, skIkiNext: skIkiNext, skIkiPrompt: skIkiPrompt, skIkiParse: skIkiParse, SK_STATUSES: SK_STATUSES, SK_ES_STATUSES: SK_ES_STATUSES, SK_KINDS: SK_KINDS, SK_CHASE_TURNS: SK_CHASE_TURNS, SK_CHASE_START: SK_CHASE_START, skChaseSystem: skChaseSystem, SK_SEED: SK_SEED,
     skDate: skDate, skBool: skBool, skNorm: skNorm, skRows: skRows, skRow: skRow, skDays: skDays, skDueSoon: skDueSoon, skActive: skActive, skDueDate: skDueDate, skUnchecked: skUnchecked, skUnsorted: skUnsorted,
     skMail: skMail, skPlaceKind: skPlaceKind, skApply: skApply, skUpgradeOp: skUpgradeOp, skHandle: skHandle, skEsPrompt: skEsPrompt,
     skIvPrompt: skIvPrompt, skCasePrompt: skCasePrompt, skSelfSummary: skSelfSummary, SK_AI_TEXT: SK_AI_TEXT, skAiReply: skAiReply, skChatContext: skChatContext, skChatSystem: skChatSystem, skChatMessages: skChatMessages, SK_CHAT_PAGES: SK_CHAT_PAGES, skNoteOf: skNoteOf, skNotesOrder: skNotesOrder, skIndOf: skIndOf, skInds: skInds, skByInd: skByInd};

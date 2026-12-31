@@ -7,7 +7,8 @@ var ui = {tab: 'dead', filter: 'open', ivTab: 'practice', infoTab: 'note', pracT
           armed: null, triage: {last: null, later: []}, open: {}, thinking: {}, aiErr: {}};
 var TABS = ['dead', 'todo', 'self', 'es', 'iv', 'prac', 'info'];
 var AI_ERRORS = {nokey: 'AI のキーがまだ入っていません（Apps Script の ANTHROPIC_API_KEY）', offline: '電波がつながっていません',
-                 empty: '先に本文を書いてください', key: '合言葉が違います', ai: 'AI が答えられませんでした。少しおいてもう一度'};
+                 empty: '先に本文を書いてください', key: '合言葉が違います', ai: 'AI が答えられませんでした。少しおいてもう一度',
+                 form: '採点できませんでした。もう一度「採点する」を押してください'};
 
 // 業界の絞り込み。全ページ共通で、端末に覚えておく。知らない業界なら「すべて」に戻す。
 var IND_STORE = 'shukatsu-v1:ind';
@@ -408,15 +409,17 @@ function renderIv(data, root) {
 var Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
 var VOICE_LIMIT = 60;
 
-function voiceStop() {
-  var v = ui.voice;
+// v は話した文の入れ物。書かなければ「声で模擬面接」と「追いかける面接官」のもの。v.limit で止まる秒数を変えられる。
+function voiceStop(v) {
+  v = v || ui.voice;
   v.on = false;
   if (v.timer) { clearInterval(v.timer); v.timer = null; }
   if (v.rec) { try { v.rec.stop(); } catch (e) {} }
 }
 
-function voiceStart(q) {
-  var v = ui.voice;
+function voiceStart(q, v) {
+  v = v || ui.voice;
+  var limit = v.limit || VOICE_LIMIT;
   v.text = ''; v.secs = 0; v.on = true; v.interim = '';
   var rec = new Speech();
   rec.lang = /^[A-Za-z]/.test(q.q) ? 'en-US' : 'ja-JP';
@@ -434,17 +437,17 @@ function voiceStart(q) {
   // 黙ると止まる端末があるので、時間内ならつなぎ直す。
   rec.onend = function () { if (v.on) { try { rec.start(); } catch (e) {} } else render(); };     // 止めた後に届いた最後の言葉も出す
   rec.onerror = function (e) {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { v.err = 'マイクが使えません。ブラウザの設定でマイクを許可してください'; voiceStop(); render(true); }
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { v.err = 'マイクが使えません。ブラウザの設定でマイクを許可してください'; voiceStop(v); render(true); }
   };
   v.rec = rec;
   try { rec.start(); } catch (e) { v.err = '音声入力を始められませんでした'; v.on = false; render(true); return; }
   v.timer = setInterval(function () {
     v.secs++;
     var t = document.getElementById('voice-time');
-    if (t) t.textContent = v.secs + ' / ' + VOICE_LIMIT + '秒';
+    if (t) t.textContent = v.secs + ' / ' + limit + '秒';
     var bar = document.getElementById('voice-bar');
-    if (bar) bar.style.width = Math.min(100, v.secs / VOICE_LIMIT * 100) + '%';
-    if (v.secs >= VOICE_LIMIT) { voiceStop(); render(true); }
+    if (bar) bar.style.width = Math.min(100, v.secs / limit * 100) + '%';
+    if (v.secs >= limit) { voiceStop(v); render(true); }
   }, 1000);
   render(true);
 }
@@ -585,11 +588,121 @@ function renderChaseTalk(c, root) {
     }}, ui.armed === 'chase' ? 'もう一度で、残さずやめる' : 'やめる')]));
 }
 
-// ---------- 練習（Webテスト・ケース） ----------
+// ---------- 練習（Webテスト・ケース・言い切る） ----------
 
 function renderPrac(data, root) {
-  root.appendChild(chips('練習', ui.pracTab, [['web', 'Webテスト'], ['case', 'ケース・フェルミ']], function (k) { ui.pracTab = k; render(true); }));
-  if (ui.pracTab === 'web') renderWeb(data, root); else renderCases(data, root);
+  root.appendChild(chips('練習', ui.pracTab, [['web', 'Webテスト'], ['case', 'ケース・フェルミ'], ['iki', '言い切る']], function (k) { ikiPause(); ui.pracTab = k; render(true); }));
+  if (ui.pracTab === 'web') renderWeb(data, root); else if (ui.pracTab === 'case') renderCases(data, root); else renderIki(data, root);
+}
+
+// ---------- 言い切る練習 ----------
+// お題 → 考える → 30秒で話す → 採点 → 同じお題を言い直す → 採点を並べる。
+// ui.iki は {id, q, turn: 1か2, phase: 'think' | 'talk' | 'busy' | 'result', v: 話した文, item: 採点された1行}。
+
+var IKI_LIMIT = 30, IKI_THINK_STORE = 'shukatsu-v1:ikiThink';
+function ikiThink() { var n = 0; try { n = Number(localStorage.getItem(IKI_THINK_STORE)); } catch (e) {} return [20, 10, 5].indexOf(n) >= 0 ? n : 10; }
+function ikiVoice() { return {text: '', interim: '', rec: null, on: false, secs: 0, limit: IKI_LIMIT}; }
+
+// ほかの画面へ移る時。数えるのもマイクも止め、戻ったら話す所から続ける。
+function ikiPause() {
+  var s = ui.iki;
+  if (!s) return;
+  if (s.v.on) voiceStop(s.v);
+  if (s.phase === 'think') { clearInterval(s.timer); s.phase = 'talk'; }
+}
+
+function ikiBegin(q) {
+  var s = ui.iki = {id: store.newId('i'), q: q, turn: 1, phase: 'think', v: ikiVoice(), item: null, until: Date.now() + ikiThink() * 1000};
+  s.timer = setInterval(function () {
+    var left = Math.max(0, Math.ceil((s.until - Date.now()) / 1000)), el = document.getElementById('iki-left');
+    if (el) el.textContent = 'あと ' + left + ' 秒';
+    if (!left) ikiTalk(s, true);
+  }, 250);
+  render(true); window.scrollTo(0, 0);
+}
+
+// 話しはじめる。auto は時間切れで自動に始める時（端末によっては、押さないとマイクが使えない）。
+function ikiTalk(s, auto) {
+  clearInterval(s.timer);
+  s.phase = 'talk'; s.err = ''; s.v = ikiVoice();
+  if (!Speech) { render(true); return; }
+  voiceStart({q: 'お題'}, s.v);
+  if (auto && s.v.err) s.v.err = '自動で始められませんでした。「● 話す」を押してください';
+}
+
+async function ikiScore(s) {
+  s.phase = 'busy'; s.err = ''; render(true);
+  var r = await store.iikiri({id: s.id, turn: s.turn, q: s.q, text: s.v.text, secs: s.v.secs});
+  if (r.error) { s.phase = 'talk'; s.err = AI_ERRORS[r.error] || AI_ERRORS.ai; }
+  else { s.phase = 'result'; s.item = r.item; }
+  render(ui.tab === 'prac' && ui.pracTab === 'iki' && !ui.settings);      // ほかのページで書いている文を消さない
+}
+
+function ikiMark(m) { return h('b', {class: 'mark ' + ({'○': 'good', '△': 'mid', '×': 'bad'}[m] || '')}, m); }
+
+// 採点の表。2回目がある時は1回目の印と並べる。
+function ikiResult(item) {
+  var two = !!item.m2, lines = (two ? item.f2 : item.f1).split('\n').map(function (l) { var i = l.indexOf('：'); return [l.slice(0, i), l.slice(i + 1)]; });
+  return h('section', {class: 'progress'}, lines.slice(0, 3).map(function (l, i) {
+    return h('div', {class: 'iki-row'}, [h('span', {class: 'iki-marks'}, two ? [ikiMark(item.m1.charAt(i)), h('span', {class: 'note'}, '→'), ikiMark(item.m2.charAt(i))] : [ikiMark(item.m1.charAt(i))]),
+      h('div', {}, [h('b', {}, l[0]), h('p', {class: 'note'}, l[1])])]);
+  }).concat(lines.slice(3).map(function (l) { return h('div', {class: 'para'}, [h('b', {}, l[0] === '例' ? '言い方の例' : '直すのは1つ'), h('p', {}, l[1])]); }))
+    .concat([fold('iki-said', '自分の答えを見る', [h('div', {class: 'feedback'}, (two ? '1回目：' + item.a1 + '\n\n2回目：' + item.a2 : item.a1))], 'fold more')]));
+}
+
+function renderIki(data, root) {
+  var recs = data.iikiri, today = todayYmd(), last = recs[recs.length - 1], s = ui.iki;
+  // 1回目の採点のあとで閉じた時は、言い直しから続ける。
+  if (!s && last && last.date === today && last.m1 && !last.m2)
+    s = ui.iki = {id: last.id, q: {id: last.qid, scene: last.scene, type: last.type, q: last.q}, turn: 1, phase: 'result', v: ikiVoice(), item: last};
+  var done = recs.filter(function (r) { return r.date === today; }).length;
+
+  if (!s) {
+    var st = skIkiStats(recs), think = ikiThink();
+    root.appendChild(h('p', {class: 'note'}, 'お題を見て、結論から' + IKI_LIMIT + '秒で答えます。採点を見て、同じお題をもう一度言い直すまでが1問です。'));
+    if (st.total) root.appendChild(h('section', {class: 'stat'}, [h('div', {class: 'row2'}, [h('b', {}, '結論を最初に言えた'), h('span', {}, '直近' + st.total + '問中 ' + st.first + '問')]),
+      st.weak ? h('div', {class: 'row2'}, [h('b', {}, '苦手な種類'), h('span', {}, st.weak)]) : null]));
+    root.appendChild(h('div', {class: 'row2'}, [h('span', {class: 'note'}, '考える時間'), chips('考える時間', think, [[20, '20秒'], [10, '10秒'], [5, '5秒']], function (n) {
+      try { localStorage.setItem(IKI_THINK_STORE, String(n)); } catch (e) {} render(true); })]));
+    if (done >= SK_IKI_DAY) root.appendChild(h('p', {}, h('b', {}, '今日はここまで。' + done + '問できました。')));
+    root.appendChild(h('button', {class: done >= SK_IKI_DAY ? 'chip' : 'primary rec', type: 'button', onclick: function () { ikiBegin(skIkiNext(IIKIRI, recs, today)); }},
+      done >= SK_IKI_DAY ? 'もう1問' : done ? '次のお題（' + (done + 1) + ' / ' + SK_IKI_DAY + '）' : '始める（今日は' + SK_IKI_DAY + '問）'));
+    return;
+  }
+
+  var v = s.v, retry = s.turn === 2, n = done + (s.item ? 0 : 1);
+  root.appendChild(h('section', {class: 'voice-card'}, [h('span', {class: 'voice-label'}, (n <= SK_IKI_DAY ? '今日 ' + n + ' / ' + SK_IKI_DAY : n + '問目') + '・' + (s.q.scene === '面接' ? '面接' : '普段の会話') + '・' + s.q.type + (retry ? '（言い直し）' : '')),
+    h('p', {class: 'voice-q'}, s.q.q)]));
+
+  if (s.phase === 'think') {
+    root.appendChild(h('div', {class: 'progress'}, [h('span', {class: 'note'}, '考える時間。最初の一文だけ決める'), h('b', {class: 'iki-left mono', id: 'iki-left'}, 'あと ' + Math.max(0, Math.ceil((s.until - Date.now()) / 1000)) + ' 秒')]));
+    root.appendChild(h('button', {class: 'primary rec', type: 'button', onclick: function () { ikiTalk(s); }}, 'もう話せる'));
+    return;
+  }
+  if (s.phase === 'busy') { root.appendChild(h('p', {class: 'note', role: 'status'}, '採点しています…')); return; }
+  if (s.phase === 'result') {
+    root.appendChild(ikiResult(s.item));
+    root.appendChild(retry
+      ? h('button', {class: 'primary rec', type: 'button', onclick: function () { ui.iki = null; render(true); window.scrollTo(0, 0); }}, done >= SK_IKI_DAY ? '終わる' : '次へ')
+      : h('button', {class: 'primary rec', type: 'button', onclick: function () { s.turn = 2; ikiTalk(s); window.scrollTo(0, 0); }}, Speech ? '● もう一度話す' : 'もう一度答える'));
+    return;
+  }
+
+  if (retry) root.appendChild(h('p', {class: 'note'}, (/^直す：(.*)$/m.exec(s.item.f1) || [''])[0]));
+  if (v.on) {
+    root.appendChild(h('div', {class: 'progress'}, [h('b', {id: 'voice-time'}, v.secs + ' / ' + IKI_LIMIT + '秒'),
+      h('div', {class: 'bar'}, h('span', {id: 'voice-bar', style: 'width:' + (v.secs / IKI_LIMIT * 100) + '%'})),
+      h('p', {class: 'voice-live', id: 'voice-live', 'aria-live': 'polite'}, v.text + (v.interim || '') || '（聞き取っています…）')]));
+    root.appendChild(h('button', {class: 'primary rec on', type: 'button', onclick: function () { voiceStop(v); render(true); }}, '■ 話し終わった'));
+    return;
+  }
+  if (Speech) root.appendChild(h('button', {class: v.text ? 'chip' : 'primary rec', type: 'button', onclick: function () { ikiTalk(s); }}, v.text ? '● 話し直す' : '● 話す'));
+  if (v.err) root.appendChild(h('p', {class: 'err'}, v.err));
+  var box = area('iki-text', v.text, 4, function () {}, '結論から', function (e) { v.text = e.target.value; });
+  root.appendChild(h('form', {class: 'f', onsubmit: function (e) { e.preventDefault(); if (!v.text.trim()) return; box.blur(); ikiScore(s); }}, [
+    h('label', {for: 'iki-text'}, v.secs && v.text ? '聞き取った答え（' + v.secs + '秒。聞き間違いは直せます）' : Speech ? '声を出せない時は、ここに打つ' : '話すつもりで打つ'), box,
+    h('button', {class: Speech && !v.text ? 'ai-btn' : 'primary', type: 'submit'}, '採点する')]));
+  if (s.err) root.appendChild(h('p', {class: 'err'}, s.err));
 }
 
 function drillStart(type) {
@@ -866,7 +979,7 @@ function render(force) {
     root.appendChild(h('p', {class: 'note'}, ui.busy ? '読み込んでいます…' : ui.msg === 'offline' ? '電波がつながったら、右上の矢印で読み込みます。' : '右上の矢印で読み込みます。'));
     return;
   }
-  ['deadlines', 'todos', 'preds', 'self', 'es', 'iv', 'logs', 'cases', 'drill', 'chases'].forEach(function (k) { if (!data[k]) data[k] = []; });
+  ['deadlines', 'todos', 'preds', 'self', 'es', 'iv', 'logs', 'cases', 'drill', 'chases', 'iikiri'].forEach(function (k) { if (!data[k]) data[k] = []; });
   root.appendChild(chatBox(ui.tab));
   if (ui.tab === 'dead') renderDead(data, root);
   else if (ui.tab === 'todo') renderTodo(data, root);
@@ -897,12 +1010,13 @@ document.getElementById('tabs').addEventListener('click', function (e) {
   var b = e.target.closest('[role=tab]');
   if (!b) return;
   var a = document.activeElement; if (a && a.blur) a.blur();
+  ikiPause();
   ui.tab = b.dataset.tab; ui.settings = false;
   if (location.hash !== '#' + ui.tab) history.replaceState(null, '', '#' + ui.tab);
   render(true); window.scrollTo(0, 0);
 });
 document.getElementById('reload').addEventListener('click', refresh);
-document.getElementById('gear').addEventListener('click', function () { ui.settings = !ui.settings; render(true); });
+document.getElementById('gear').addEventListener('click', function () { ikiPause(); ui.settings = !ui.settings; render(true); });
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') refresh(); });
 window.addEventListener('online', refresh);
 

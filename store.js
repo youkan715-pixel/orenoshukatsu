@@ -118,10 +118,25 @@ function createStore(env) {
   function chaseSaved() { return read('chase'); }
   function chaseSave(c) { write('chase', c); }
 
+  // 言い切る練習の採点。req は {id, turn, q, text, secs}。保存された1行が返るので、手元にも入れる。
+  async function iikiri(req) {
+    if (!config()) return {error: 'config'};
+    var r;
+    try { r = await call(Object.assign({action: 'iikiri'}, req)); } catch (e) { return {error: 'offline'}; }
+    if (!r || !r.ok) return {error: (r && r.error) || 'offline'};
+    var d = data();
+    if (d) {
+      var list = d.iikiri || [], at = list.map(function (x) { return x.id; }).indexOf(r.item.id);
+      if (at < 0) list.push(r.item); else list[at] = r.item;
+      d.iikiri = list; write('data', d);
+    }
+    return {item: r.item};
+  }
+
   function newId(prefix) { return prefix + env.now().toString(36) + Math.floor(env.random() * 1296).toString(36); }
 
   return {config: config, setConfig: setConfig, data: data, savedAt: savedAt, outbox: outbox,
-          refresh: refresh, flush: flush, change: change, ai: ai, chat: chat, chase: chase, chaseSaved: chaseSaved, chaseSave: chaseSave, newId: newId};
+          refresh: refresh, flush: flush, change: change, ai: ai, chat: chat, chase: chase, chaseSaved: chaseSaved, chaseSave: chaseSave, iikiri: iikiri, newId: newId};
 }
 
 if (typeof module !== 'undefined') module.exports = {createStore: createStore};
